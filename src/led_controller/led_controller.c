@@ -100,6 +100,24 @@ static const char *const keypad_leds[] = {
 };
 
 /*
+ * The home-button backlight. Some devices light a hardware navigation button:
+ * the HP TouchPad's centre Home button is core_navi_left + core_navi_right, lit
+ * together as one light. Unlike keypad_path, which names a single node, this is
+ * a pair driven side by side, so it needs its own list. Named by LED-class
+ * function, never by a device, so a device without these nodes gets an empty
+ * set and is unaffected.
+ *
+ * This is NOT the button-backlight deliberately left out of keypad_leds above:
+ * that is a capacitive row LuneOS does not use, and no device registering it
+ * also registers core_navi, so driving this from the keyboard brightness lights
+ * nothing extra there.
+ */
+static const char *const navi_leds[] = {
+	"core_navi_left",
+	"core_navi_right",
+};
+
+/*
  * The notification LED, one list per channel.
  *
  * Bare "red"/"green"/"blue" is what Android device trees register. The
@@ -134,6 +152,8 @@ typedef struct
 
 static sysfs_light_t sysfs_backlight;
 static sysfs_light_t sysfs_keypad;
+static sysfs_light_t sysfs_navi[G_N_ELEMENTS(navi_leds)];
+static size_t sysfs_navi_count = 0;
 static sysfs_light_t sysfs_core[CHANNEL_COUNT];
 static bool have_sysfs_core = false;
 
@@ -845,6 +865,33 @@ static bool keypad_probe(void)
 }
 
 /*
+ * The home-button backlight: every navi_leds[] node the device has, kept
+ * together. Takes all that exist, not the first, since left and right are one
+ * light. Returns how many were taken - zero on a device without them, which is
+ * every device but the few that register these nodes.
+ */
+static size_t navi_probe(void)
+{
+	size_t i, n = 0;
+
+	for (i = 0; i < G_N_ELEMENTS(navi_leds); i++)
+	{
+		gchar *dir = g_build_filename(LEDS_CLASS_DIR, navi_leds[i], NULL);
+
+		if (sysfs_light_take(&sysfs_navi[n], dir))
+		{
+			nyx_debug("Using sysfs navi backlight %s (max %d)",
+			          sysfs_navi[n].brightness, sysfs_navi[n].max);
+			n++;
+		}
+
+		g_free(dir);
+	}
+
+	return n;
+}
+
+/*
  * The notification LED: the channels named in nyx.conf, else the HAL's light,
  * else the names in core_leds[].
  *
@@ -926,9 +973,12 @@ nyx_error_t nyx_module_open(nyx_instance_t i, nyx_device_t **d)
 
 	have_keypad = keypad_probe();
 
+	sysfs_navi_count = navi_probe();
+
 	have_sysfs_core = core_probe();
 
-	if (!have_backlight && !have_keypad && !notifications_device && !have_sysfs_core)
+	if (!have_backlight && !have_keypad && sysfs_navi_count == 0 &&
+	    !notifications_device && !have_sysfs_core)
 	{
 		nyx_error(MSGID_NYX_MOD_LED_NODEVICE_ERR, 0,
 		          "Found no backlight, keypad light or notification LED");
@@ -955,6 +1005,10 @@ nyx_error_t nyx_module_close(nyx_device_t *d)
 
 	sysfs_light_release(&sysfs_backlight);
 	sysfs_light_release(&sysfs_keypad);
+
+	for (c = 0; (size_t) c < sysfs_navi_count; c++)
+		sysfs_light_release(&sysfs_navi[c]);
+	sysfs_navi_count = 0;
 
 	for (c = 0; c < CHANNEL_COUNT; c++)
 		sysfs_light_release(&sysfs_core[c]);
@@ -1018,6 +1072,20 @@ static nyx_error_t handle_backlight_effect(nyx_device_handle_t handle,
 		{
 			if (!sysfs_light_set_percent(&sysfs_keypad, keypad_brightness))
 				status = NYX_CALLBACK_STATUS_FAILED;
+		}
+
+		/*
+		 * The home-button backlight follows the keyboard-brightness channel:
+		 * luna-displaymanager lights it with the screen and clears it on blank,
+		 * and the negative "leave alone" value was already honoured above. A
+		 * device without these nodes has sysfs_navi_count 0 and does nothing.
+		 */
+		{
+			size_t n;
+
+			for (n = 0; n < sysfs_navi_count; n++)
+				if (!sysfs_light_set_percent(&sysfs_navi[n], keypad_brightness))
+					status = NYX_CALLBACK_STATUS_FAILED;
 		}
 
 		break;
