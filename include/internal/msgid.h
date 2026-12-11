@@ -140,6 +140,9 @@
 #define MSGID_NYX_MOD_TP_MT_PROBE_ERR                                       "NYXTP_MT_PROBE_ERR"
 #define MSGID_NYX_MOD_TP_MTDEV_OPEN_ERR                                     "NYXTP_MTDEV_OPEN_ERR"
 #define MSGID_NYX_MOD_TP_SINGLE_TOUCH                                       "NYXTP_SINGLE_TOUCH"
+#define MSGID_NYX_MOD_TP_WAKE_CONF_ERR                                      "NYXTP_WAKE_CONF_ERR"
+#define MSGID_NYX_MOD_TP_WAKE_WRITE_ERR                                     "NYXTP_WAKE_WRITE_ERR"
+#define MSGID_NYX_MOD_TP_WAKE_QUEUE_ERR                                     "NYXTP_WAKE_QUEUE_ERR"
 
 /** Touchpanel MTDEV */
 #define MSGID_NYX_QMUX_TP_COORDBUF_ERR                                      "NYXTP_COORDBUF_ERR"
