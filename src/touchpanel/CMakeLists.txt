@@ -17,5 +17,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 webos_build_nyx_module(TouchpanelMain
-		       SOURCES touchpanel.c touchpanel_common.c touchpanel_gestures.c
+		       SOURCES touchpanel.c touchpanel_common.c touchpanel_gestures.c touchpanel_wake.c
 		       LIBRARIES ${GLIB2_LDFLAGS} ${PMLOG_LDFLAGS} ${NYXLIB_LDFLAGS} ${MTDEV_LDFLAGS} -lrt -lpthread)
+
+add_subdirectory(tests)

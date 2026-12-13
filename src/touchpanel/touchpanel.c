@@ -51,6 +51,7 @@
 #include <fcntl.h>
 
 #include "touchpanel_gestures.h"
+#include "touchpanel_wake.h"
 #include "msgid.h"
 #include "nyx_conf.h"
 
@@ -105,6 +106,46 @@ mt_slot_t *mt_slots = NULL;
 
 event_list_t touchpanel_event_list;
 int touchpanel_event_fd = -1;
+
+/* The panel's own wake gesture, see touchpanel_wake.h. */
+static tp_wake_t touchpanel_wake;
+
+/*
+ * Hand the wake gesture on as a touch event of its own: one item, with no
+ * position and no state, whose gestureKey is KEY_WAKEUP whichever key this
+ * driver uses for it. Appended at `at`, an index into the event list; returns
+ * the index after it, or `at` if the list is full.
+ */
+static size_t queue_wake_gesture(const input_event_t *event, size_t at)
+{
+	input_event_t *out;
+
+	if (at + 3 > MAX_HIDD_EVENTS)
+	{
+		nyx_error(MSGID_NYX_MOD_TP_WAKE_QUEUE_ERR, 0,
+		          "No room to report the wake gesture, dropping it");
+		return at;
+	}
+
+	out = &touchpanel_event_list.input[at];
+
+	out[0].time = event->time;
+	out[0].type = EV_FINGERID;
+	out[0].code = 0;
+	out[0].value = 0;
+
+	out[1].time = event->time;
+	out[1].type = EV_KEY;
+	out[1].code = KEY_WAKEUP;
+	out[1].value = 1;
+
+	out[2].time = event->time;
+	out[2].type = EV_SYN;
+	out[2].code = SYN_REPORT;
+	out[2].value = 0;
+
+	return at + 3;
+}
 
 static void touch_item_reset(nyx_touchpanel_event_item_t *t)
 {
@@ -624,6 +665,9 @@ nyx_error_t nyx_module_open(nyx_instance_t i, nyx_device_t **d)
 		goto fail_unlock_settings;
 	}
 
+	/* Not armed here: whoever wants the gesture asks for it with set_mode. */
+	tp_wake_load(&touchpanel_wake);
+
 	return NYX_ERROR_NONE;
 
 fail_unlock_settings:
@@ -645,6 +689,7 @@ nyx_error_t nyx_module_close(nyx_device_t *d)
 
 	deinit_gesture_state_machine();
 	free(d);
+	tp_wake_free(&touchpanel_wake);
 
 	if(ts_mtdev)
 	{
@@ -885,6 +930,16 @@ read_input_event(void)
 			while (mtdev_get(ts_mtdev, touchpanel_event_fd, (struct input_event *)&pEvent, 1) > 0)
 			{
 				numEvents++;
+
+				if (tp_wake_is_gesture(&touchpanel_wake, pEvent.type, pEvent.code, pEvent.value))
+				{
+					size_t at = touchpanel_event_list.input_filled / sizeof(input_event_t);
+
+					touchpanel_event_list.input_filled =
+					    queue_wake_gesture(&pEvent, at) * sizeof(input_event_t);
+					continue;
+				}
+
 				handle_new_mt_event(&pEvent);
 			}
 		}
@@ -907,6 +962,15 @@ read_input_event(void)
 			{
 				nyx_error(MSGID_NYX_MOD_TP_EVT_READ_ERR, 0, "Failed to read events from keypad event file");
 				return -1;
+			}
+
+			if (rd == (int) sizeof(input_event_t) &&
+			        tp_wake_is_gesture(&touchpanel_wake, pEvent.type, pEvent.code, pEvent.value))
+			{
+				touchpanel_event_list.input_filled =
+				    queue_wake_gesture(&pEvent, 0) * sizeof(input_event_t);
+				touchpanel_event_list.input_read = 0;
+				return 1;
 			}
 
 			handle_new_event(&pEvent);
@@ -1032,6 +1096,12 @@ nyx_error_t touchpanel_get_event(nyx_device_t *d, nyx_event_t **e)
 							item_ptr->state = NYX_TOUCHPANEL_STATE_UP;
 						}
 					}
+					else if (KEY_WAKEUP == input_event_ptr->code)
+					{
+						/* Only queue_wake_gesture() puts this key in the
+						 * list. */
+						item_ptr->gestureKey = KEY_WAKEUP;
+					}
 				}
 
 				break;
@@ -1079,12 +1149,52 @@ nyx_error_t touchpanel_get_idle_scan_rate(nyx_device_t *d, unsigned int *r)
 	return NYX_ERROR_NOT_IMPLEMENTED;
 }
 
+/*
+ * The one mode this module acts on is NYX_TOUCHPANEL_MODE_WAKE_GESTURE, on a
+ * device whose nyx.conf names the driver's switch for it. Everywhere else the
+ * answer is what it always was, NYX_ERROR_NOT_IMPLEMENTED, which is also how a
+ * caller learns that the device has no wake gesture.
+ */
 nyx_error_t touchpanel_set_mode(nyx_device_t *d, int m)
 {
-	return NYX_ERROR_NOT_IMPLEMENTED;
+	touchpanel_device_t *touchpanel_device = (touchpanel_device_t *) d;
+	nyx_error_t error;
+
+	if (NULL == d)
+	{
+		return NYX_ERROR_INVALID_HANDLE;
+	}
+
+	error = tp_wake_arm(&touchpanel_wake,
+	                    (m & NYX_TOUCHPANEL_MODE_WAKE_GESTURE) != 0);
+
+	if (NYX_ERROR_NONE == error)
+	{
+		touchpanel_device->mode = m;
+	}
+
+	return error;
 }
 
 nyx_error_t touchpanel_get_mode(nyx_device_t *d, int *m)
 {
-	return NYX_ERROR_NOT_IMPLEMENTED;
+	touchpanel_device_t *touchpanel_device = (touchpanel_device_t *) d;
+
+	if (NULL == d)
+	{
+		return NYX_ERROR_INVALID_HANDLE;
+	}
+
+	if (NULL == m)
+	{
+		return NYX_ERROR_INVALID_VALUE;
+	}
+
+	if (!tp_wake_supported(&touchpanel_wake))
+	{
+		return NYX_ERROR_NOT_IMPLEMENTED;
+	}
+
+	*m = touchpanel_device->mode;
+	return NYX_ERROR_NONE;
 }
