@@ -22,9 +22,12 @@
 /*
  * *******************************************************************/
 
+#include <algorithm>
+
 #include <nyx/module/nyx_log.h>
 #include "gps_device.h"
 #include "gps_storage.h"
+#include "modem_control.h"
 
 GPSDevice::GPSDevice()
     : mFd(INVALID_FD)
@@ -47,6 +50,11 @@ GPSDevice::~GPSDevice()
     {
         close(mFd);
     }
+    if (mKeyfile)
+    {
+        g_key_file_free(mKeyfile);
+        mKeyfile = nullptr;
+    }
     mData.clear();
 }
 
@@ -61,39 +69,60 @@ bool GPSDevice::isGpsDevAvail()
     return mGpsDevAvail;
 }
 
+/*
+ * Hand every complete line in mData to the parser, one line per call, and keep
+ * an incomplete last line for the next read. A read returns whatever the
+ * port has, so one chunk usually holds several sentences (the EG25 sends a
+ * burst of ten or more each second) and may end in the middle of one.
+ * One line per call because CNMEAParserPacket::ProcessNMEABuffer() returns
+ * after a sentence that has no checksum and drops the rest of its buffer.
+ */
 void GPSDevice::handleGpsData()
 {
-    CNMEAParserData::ERROR_E nErr;
+    size_t start = 0;
+    size_t end;
 
-    if (!mData.empty() && mData.find("\r") != std::string::npos)
+    while ((end = mData.find('\n', start)) != std::string::npos)
     {
-        std::string recvData = mData.replace(mData.find("\r"), mData.length(), "");
-        if ((nErr = CNMEAParser::ProcessNMEABuffer(const_cast<char *>(recvData.c_str()), recvData.length())) != CNMEAParserData::ERROR_OK)
-        {
+        const size_t len = end + 1 - start;
+        const CNMEAParserData::ERROR_E nErr = CNMEAParser::ProcessNMEABuffer(&mData[start], len);
+        if (nErr != CNMEAParserData::ERROR_OK)
             nyx_error("GPS_DEVICE", 0, "ProcessNMEABuffer failed, error: %d \n", nErr);
-        }
+        start = end + 1;
+    }
+    mData.erase(0, start);
+
+    // A port that sends no line ends is not sending NMEA; do not grow for ever.
+    if (mData.size() > MAX_PENDING_SIZE)
+    {
+        nyx_error("GPS_DEVICE", 0, "dropping %zu bytes without a line end", mData.size());
+        mData.clear();
     }
 }
 
 gboolean GPSDevice::readGpsData(GIOChannel *io, GIOCondition condition)
 {
-
-    char msg[MAX_BUFFER_SIZE + 1] = {0};
+    (void)condition;
+    char msg[MAX_BUFFER_SIZE];
     GError *err = NULL;
     gsize len = 0;
-    if (G_IO_STATUS_NORMAL == g_io_channel_read_chars(io, msg, sizeof(msg), &len, &err))
+    const GIOStatus status = g_io_channel_read_chars(io, msg, sizeof(msg), &len, &err);
+
+    if (status == G_IO_STATUS_NORMAL)
     {
-        std::string temp = msg;
-        nyx_debug("GPS_DEVICE : %s msg:[%s]", __FUNCTION__, msg);
-        mData += temp;
-        if (!mData.empty() && mData.find("\n") != std::string::npos)
-        {
-            nyx_debug("GPS_DEVICE : %s received gps data:[%s]", __FUNCTION__, mData.c_str());
-            handleGpsData();
-            mData.clear();
-        }
+        mData.append(msg, len);
+        handleGpsData();
         return TRUE;
     }
+    // The port is non-blocking: a wakeup with nothing to read is not an error,
+    // and returning FALSE here would remove the watch and end all NMEA.
+    if (status == G_IO_STATUS_AGAIN)
+        return TRUE;
+
+    nyx_error("GPS_DEVICE", 0, "%s: read failed (%s), no more NMEA until the next start",
+              mPort.c_str(), err ? err->message : "end of file");
+    g_clear_error(&err);
+    mIoWatchId = 0;
     return FALSE;
 }
 
@@ -167,9 +196,40 @@ void GPSDevice::configGPSDevicePort()
 {
 
     if (loadGPSConfig(GPS_CONFIG_FILE))
+    {
         mPort = getValue("PORT");
+        mControlPort = getValue("CONTROL_PORT", true);
+        mStartCommand = getValue("START_COMMAND", true);
+        mStopCommand = getValue("STOP_COMMAND", true);
+    }
     else
+    {
         mPort = DEVICE_DEFAULT_PORT;
+        mControlPort.clear();
+        mStartCommand.clear();
+        mStopCommand.clear();
+    }
+}
+
+/*
+ * A failed command is logged and otherwise ignored: the NMEA port is read
+ * either way, and a modem whose engine already runs answers a start with an
+ * error (the EG25 with +CME ERROR: 504, "session is ongoing") while
+ * delivering NMEA as before.
+ */
+void GPSDevice::sendControlCommand(const std::string &command, const char *what)
+{
+    if (mControlPort.empty() || command.empty())
+        return;
+
+    std::string reply;
+    const ModemReply r = modem_send_command(mControlPort, command, CONTROL_TIMEOUT_MS, reply);
+    std::replace(reply.begin(), reply.end(), '\n', '|');
+    if (r == ModemReply::Ok)
+        nyx_info("GPS_DEVICE", 0, "%s: %s on %s: OK", what, command.c_str(), mControlPort.c_str());
+    else
+        nyx_error("GPS_DEVICE", 0, "%s: %s on %s: %s [%s]", what, command.c_str(),
+                  mControlPort.c_str(), modem_reply_name(r), reply.c_str());
 }
 
 bool GPSDevice::init()
@@ -182,6 +242,7 @@ bool GPSDevice::init()
     {
         setReadChannel();
         mGpsDevAvail = true;
+        sendControlCommand(mStartCommand, "start GNSS engine");
     }
 
     return mGpsDevAvail;
@@ -190,9 +251,15 @@ bool GPSDevice::init()
 bool GPSDevice::deinit()
 {
     nyx_info("GPS_DEVICE", 0, "%s", __FUNCTION__);
+    if (mGpsDevAvail)
+        sendControlCommand(mStopCommand, "stop GNSS engine");
+    if (mIoWatchId)
+    {
+        g_source_remove(mIoWatchId);
+        mIoWatchId = 0;
+    }
     if (mReadChannel)
     {
-        mIoWatchId = 0;
         g_io_channel_shutdown(mReadChannel, true, NULL);
         g_io_channel_unref(mReadChannel);
         mReadChannel = nullptr;
@@ -211,6 +278,8 @@ bool GPSDevice::deinit()
 bool GPSDevice::loadGPSConfig(const std::string &fileName)
 {
 
+    if (mKeyfile)
+        g_key_file_free(mKeyfile);
     mKeyfile = load_conf_file(fileName.c_str());
     if (mKeyfile)
     {
@@ -223,7 +292,7 @@ bool GPSDevice::loadGPSConfig(const std::string &fileName)
 
 }
 
-std::string GPSDevice::getValue(const std::string &key)
+std::string GPSDevice::getValue(const std::string &key, bool optional)
 {
 
     std::string data;
@@ -232,7 +301,8 @@ std::string GPSDevice::getValue(const std::string &key)
         gchar *value = g_key_file_get_string(mKeyfile, GPS_DEVICE_INFO, key.c_str(), NULL);
         if (!value)
         {
-            nyx_error("MSGID_GPS_CONFIG", 0, "key:%s not present\n", key.c_str());
+            if (!optional)
+                nyx_error("MSGID_GPS_CONFIG", 0, "key:%s not present\n", key.c_str());
             return data;
         }
         data = value;
