@@ -40,10 +40,15 @@
 #include "parser_nmea.h"
 
 constexpr char GPS_DEVICE_INFO[] = "GPSDEVICE";
-constexpr char GPS_CONFIG_FILE[] = "/etc/location/gpsConfig.conf";
+#ifndef GPS_CONFIG_FILE_PATH
+#define GPS_CONFIG_FILE_PATH "/etc/location/gpsConfig.conf"   // tests use their own
+#endif
+constexpr char GPS_CONFIG_FILE[] = GPS_CONFIG_FILE_PATH;
 constexpr char DEVICE_DEFAULT_PORT[] = "/dev/ttyUSB0";
 constexpr int INVALID_FD = -1;
 constexpr int MAX_BUFFER_SIZE = 1024;
+constexpr size_t MAX_PENDING_SIZE = 4096;
+constexpr int CONTROL_TIMEOUT_MS = 2000;
 
 class GPSDevice : public ParserNmea
 {
@@ -64,10 +69,16 @@ private:
     guint mIoWatchId;
     std::string mData;
     std::string mPort;
+    // Optional: an AT port and the commands that start and stop the GNSS
+    // engine behind PORT, for a GPS that is part of a modem.
+    std::string mControlPort;
+    std::string mStartCommand;
+    std::string mStopCommand;
     void handleGpsData();
     bool isGPSConfigured();
     bool loadGPSConfig(const std::string &fileName);
-    std::string getValue(const std::string &key);
+    std::string getValue(const std::string &key, bool optional = false);
+    void sendControlCommand(const std::string &command, const char *what);
     bool openPort();
     void setReadChannel();
     void configGPSDevicePort();
