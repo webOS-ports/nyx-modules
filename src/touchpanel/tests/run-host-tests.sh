@@ -12,12 +12,24 @@ mkdir -p "$build/nyxgen/nyx/common"
 sed -e 's/@NYX_API_VERSION_MAJOR@/7/' -e 's/@NYX_API_VERSION_MINOR@/0/' \
     "$nyxinc/nyx/common/nyx_version.h.in" > "$build/nyxgen/nyx/common/nyx_version.h"
 
-out=$build/test_touchpanel_wake
-# shellcheck disable=SC2046,SC2086  # pkg-config output and CFLAGS are flag lists
-${CC:-cc} -std=gnu99 -Wall -Wextra \
-    ${CFLAGS:-} \
-    -I"$top/src/system/tests/stubs" -I"$build/nyxgen" -I"$nyxinc" -I"$top/include/internal" \
-    $(pkg-config --cflags glib-2.0) \
-    "$here/test_touchpanel_wake.c" $(pkg-config --libs glib-2.0) -o "$out"
-echo "== test_touchpanel_wake"
-exec "$out" "$@"
+# Without mtdev on the host the multitouch test is left out.
+if pkg-config --exists mtdev; then
+    mtdev=$(pkg-config --cflags --libs mtdev)
+else
+    echo "no mtdev here: not testing multitouch panels" >&2
+    mtdev="-I$here/stubs"
+fi
+
+status=0
+for test in test_touchpanel_wake test_touchpanel_hotplug; do
+    out=$build/$test
+    # shellcheck disable=SC2046,SC2086  # pkg-config output and CFLAGS are flag lists
+    ${CC:-cc} -std=gnu99 -Wall -Wextra -Wno-unused-parameter \
+        ${CFLAGS:-} \
+        -I"$top/src/system/tests/stubs" -I"$build/nyxgen" -I"$nyxinc" -I"$top/include/internal" \
+        $(pkg-config --cflags glib-2.0) \
+        "$here/$test.c" $mtdev $(pkg-config --libs glib-2.0) -lm -o "$out"
+    echo "== $test"
+    "$out" "$@" || status=1
+done
+exit $status

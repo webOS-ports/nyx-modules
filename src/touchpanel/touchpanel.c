@@ -51,6 +51,7 @@
 #include <fcntl.h>
 
 #include "touchpanel_gestures.h"
+#include "touchpanel_source.h"
 #include "touchpanel_wake.h"
 #include "msgid.h"
 #include "nyx_conf.h"
@@ -105,7 +106,9 @@ mt_slot_t *mt_slots = NULL;
 
 
 event_list_t touchpanel_event_list;
-int touchpanel_event_fd = -1;
+
+/* The touchscreen, or the wait for one, see touchpanel_source.h. */
+static tp_source_t touchpanel_source = { NULL, NULL, -1, -1, -1 };
 
 /* The panel's own wake gesture, see touchpanel_wake.h. */
 static tp_wake_t touchpanel_wake;
@@ -163,7 +166,7 @@ static nyx_event_touchpanel_t *touch_event_create()
 {
 	nyx_event_touchpanel_t *event_ptr;
 	event_ptr =
-	    (nyx_event_touchpanel_t *) calloc(sizeof(nyx_event_touchpanel_t), 1);
+	    (nyx_event_touchpanel_t *) calloc(1, sizeof(nyx_event_touchpanel_t));
 
 	if (NULL == event_ptr)
 	{
@@ -484,40 +487,46 @@ touchpanel_has_multitouch(int fd)
 
 static float scaleX = 1.0f, scaleY = 1.0f;
 
-static int
-init_touchpanel(void)
+/* Where the event readers below are in the touchscreen's stream. */
+static int currentSlot = 0;
+static int touchButtonState = 0;
+
+/* Let go of the touchscreen and of everything read from it so far. */
+static void
+close_touchpanel(void)
 {
+	tp_source_close(&touchpanel_source);
+	deinit_gesture_state_machine();
+
+	if (ts_mtdev)
+	{
+		mtdev_close_delete(ts_mtdev);
+		ts_mtdev = NULL;
+	}
+
+	free(mt_slots);
+	mt_slots = NULL;
+
+	currentSlot = 0;
+	touchButtonState = 0;
+	touchpanel_event_list.input_filled = 0;
+	touchpanel_event_list.input_read = 0;
+}
+
+/* Open the touchscreen, if there is one now. */
+static int
+open_touchpanel(void)
+{
+	static bool vbox_done = false;
 	struct input_absinfo abs;
 	int  maxX = 0, maxY = 0, sXres = 0, sYres = 0, ret = -1;
 
-	/*
-	 * luneos-device-config derives the touchscreen node - exactly one input
-	 * device advertises ID_INPUT_TOUCHSCREEN, so it needs no per-device
-	 * knowledge - and writes it here. Fall back to the compile-time define
-	 * for the machines still built that way, then to the udev symlink.
-	 */
-	gchar *tp_conf = nyx_conf_get_path("module.touchpanel", "path");
-	const char *tp_path = tp_conf;
-
-	if (!tp_path)
+	if (!tp_source_open(&touchpanel_source))
 	{
-#ifdef TOUCHPANEL_DEVICE
-		tp_path = TOUCHPANEL_DEVICE;
-#else
-		tp_path = "/dev/input/touchscreen0";
-#endif
-	}
-
-	touchpanel_event_fd = open(tp_path, O_RDWR | O_NONBLOCK);
-	g_free(tp_conf);
-
-	if (touchpanel_event_fd < 0)
-	{
-		nyx_error(MSGID_NYX_MOD_TP_OPEN_ERR, 0,"Error in opening touchpanel event device");
 		return -1;
 	}
 
-	ret = ioctl(touchpanel_event_fd, EVIOCGABS(0), &abs);
+	ret = ioctl(touchpanel_source.fd, EVIOCGABS(0), &abs);
 
 	if (ret < 0)
 	{
@@ -527,7 +536,7 @@ init_touchpanel(void)
 
 	maxX = abs.maximum;
 
-	ret = ioctl(touchpanel_event_fd, EVIOCGABS(1), &abs);
+	ret = ioctl(touchpanel_source.fd, EVIOCGABS(1), &abs);
 
 	if (ret < 0)
 	{
@@ -538,7 +547,12 @@ init_touchpanel(void)
 	maxY = abs.maximum;
 
 	// The following function is valid only for virtualbox qemux86 image
-	init_vbox_touchpanel();
+	if (!vbox_done)
+	{
+		init_vbox_touchpanel();
+		vbox_done = true;
+	}
+
 	init_gesture_state_machine(&sGeneralSettings, 1);
 
 	/*
@@ -568,9 +582,9 @@ init_touchpanel(void)
 	}
 
 	/* initialize the mtdev instance for this touchscreen */
-	if (touchpanel_has_multitouch(touchpanel_event_fd))
+	if (touchpanel_has_multitouch(touchpanel_source.fd))
 	{
-		ts_mtdev = mtdev_new_open(touchpanel_event_fd);
+		ts_mtdev = mtdev_new_open(touchpanel_source.fd);
 
 		if (!ts_mtdev)
 		{
@@ -594,8 +608,7 @@ init_touchpanel(void)
 
 		if (mt_slots == NULL)
 		{
-			mtdev_close_delete(ts_mtdev);
-			ts_mtdev = NULL;
+			ret = -1;
 			goto error;
 		}
 
@@ -609,13 +622,59 @@ init_touchpanel(void)
 
 	return 0;
 error:
+	close_touchpanel();
+	return ret;
+}
 
-	if (touchpanel_event_fd >= 0)
+static int
+init_touchpanel(void)
+{
+	/*
+	 * luneos-device-config derives the touchscreen node - exactly one input
+	 * device advertises ID_INPUT_TOUCHSCREEN, so it needs no per-device
+	 * knowledge - and writes it here. Fall back to the compile-time define
+	 * for the machines still built that way, then to the udev symlink.
+	 */
+	gchar *path = nyx_conf_get_path("module.touchpanel", "path");
+
+	if (!path)
 	{
-		close(touchpanel_event_fd);
+#ifdef TOUCHPANEL_DEVICE
+		path = g_strdup(TOUCHPANEL_DEVICE);
+#else
+		path = g_strdup("/dev/input/touchscreen0");
+#endif
 	}
 
-	return ret;
+	if (!tp_source_init(&touchpanel_source, path,
+	                    nyx_conf_get_path("module.touchpanel", "name")))
+	{
+		return -1;
+	}
+
+	if (open_touchpanel() == 0)
+	{
+		return 0;
+	}
+
+	/*
+	 * No touchscreen yet is not a failure: it may only be registered once the
+	 * compositor has powered the panel. The caller opens this module once and
+	 * would otherwise go without touch events until it is restarted, dimming
+	 * and blanking the display under the user's finger.
+	 */
+	if (tp_source_can_wait(&touchpanel_source))
+	{
+		nyx_warn(MSGID_NYX_MOD_TP_OPEN_ERR, 0,
+		         "No touchpanel at %s or named \"%s\" yet, waiting for it",
+		         touchpanel_source.path,
+		         touchpanel_source.name ? touchpanel_source.name : "");
+		return 0;
+	}
+
+	nyx_error(MSGID_NYX_MOD_TP_OPEN_ERR, 0,"Error in opening touchpanel event device");
+	tp_source_free(&touchpanel_source);
+	return -1;
 }
 
 
@@ -623,7 +682,7 @@ nyx_error_t nyx_module_open(nyx_instance_t i, nyx_device_t **d)
 {
 
 	touchpanel_device_t *touchpanel_device = (touchpanel_device_t *) calloc(
-	            sizeof(touchpanel_device_t), 1);
+	            1, sizeof(touchpanel_device_t));
 
 	if (G_UNLIKELY(!touchpanel_device))
 	{
@@ -687,25 +746,10 @@ nyx_error_t nyx_module_close(nyx_device_t *d)
 
 	nyx_debug("Freeing touchpanel %p", d);
 
-	deinit_gesture_state_machine();
+	close_touchpanel();
+	tp_source_free(&touchpanel_source);
 	free(d);
 	tp_wake_free(&touchpanel_wake);
-
-	if(ts_mtdev)
-	{
-		mtdev_close_delete(ts_mtdev);
-	}
-	if(mt_slots)
-	{
-		free(mt_slots);
-	}
-
-	if (touchpanel_event_fd >= 0)
-	{
-		close(touchpanel_event_fd);
-		touchpanel_event_fd = -1;
-	}
-
 
 	return NYX_ERROR_NONE;
 }
@@ -723,7 +767,8 @@ nyx_error_t touchpanel_get_event_source(nyx_device_t *d, int *f)
 		return NYX_ERROR_INVALID_VALUE;
 	}
 
-	*f = touchpanel_event_fd;
+	/* Not the touchscreen itself, which may not be there yet. */
+	*f = touchpanel_source.poll_fd;
 
 	return NYX_ERROR_NONE;
 }
@@ -781,8 +826,6 @@ generate_mouse_gesture(int touchButtonState)
 
 static void handle_new_mt_event(input_event_t *event)
 {
-	static int currentSlot = 0;
-
 	/* safety check */
 	if ((NULL == ts_mtdev) || (NULL == mt_slots))
 		return;
@@ -848,8 +891,6 @@ static void handle_new_mt_event(input_event_t *event)
 
 static void handle_new_event(input_event_t *event)
 {
-	static int touchButtonState = 0;
-
 	// Truncate scaled X & Y coordinate values
 	if ((event->type == EV_ABS) && (event->code == ABS_X))
 	{
@@ -914,8 +955,28 @@ read_input_event(void)
 	int numEvents = 0;
 	int rd = 0;
 	input_event_t pEvent;
+	bool changed = tp_source_changed(&touchpanel_source);
 
-	fds[0].fd = touchpanel_event_fd;
+	/* An unregistered device stays readable for ever, with nothing to read. */
+	if (tp_source_is_gone(&touchpanel_source))
+	{
+		nyx_warn(MSGID_NYX_MOD_TP_GONE, 0,
+		         "The touchpanel is gone, waiting for it to come back");
+		close_touchpanel();
+		changed = true;
+	}
+
+	if (touchpanel_source.fd < 0)
+	{
+		if (!changed || open_touchpanel() < 0)
+		{
+			return 0;
+		}
+
+		nyx_info(MSGID_NYX_MOD_TP_APPEARED, 0, "The touchpanel appeared");
+	}
+
+	fds[0].fd = touchpanel_source.fd;
 	fds[0].events = POLLIN;
 
 	/* A multitouch panel is read through mtdev, which turns protocol A into the
@@ -925,9 +986,9 @@ read_input_event(void)
 		touchpanel_event_list.input_filled = 0;
 		touchpanel_event_list.input_read = 0;
 
-		if (!mtdev_idle(ts_mtdev, touchpanel_event_fd, 0))
+		if (!mtdev_idle(ts_mtdev, touchpanel_source.fd, 0))
 		{
-			while (mtdev_get(ts_mtdev, touchpanel_event_fd, (struct input_event *)&pEvent, 1) > 0)
+			while (mtdev_get(ts_mtdev, touchpanel_source.fd, (struct input_event *)&pEvent, 1) > 0)
 			{
 				numEvents++;
 
@@ -995,6 +1056,8 @@ nyx_error_t touchpanel_get_event(nyx_device_t *d, nyx_event_t **e)
 	if (!read_input)
 	{
 		read_input_event();
+		/* Still ours: one that was handed out is no longer pointed to. */
+		free(touch_device->current_event_ptr);
 		touch_device->current_event_ptr = NULL;
 		read_input = 1;
 	}

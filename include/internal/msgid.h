@@ -143,6 +143,9 @@
 #define MSGID_NYX_MOD_TP_WAKE_CONF_ERR                                      "NYXTP_WAKE_CONF_ERR"
 #define MSGID_NYX_MOD_TP_WAKE_WRITE_ERR                                     "NYXTP_WAKE_WRITE_ERR"
 #define MSGID_NYX_MOD_TP_WAKE_QUEUE_ERR                                     "NYXTP_WAKE_QUEUE_ERR"
+#define MSGID_NYX_MOD_TP_WATCH_ERR                                          "NYXTP_WATCH_ERR"
+#define MSGID_NYX_MOD_TP_APPEARED                                           "NYXTP_APPEARED"
+#define MSGID_NYX_MOD_TP_GONE                                               "NYXTP_GONE"
 
 /** Touchpanel MTDEV */
 #define MSGID_NYX_QMUX_TP_COORDBUF_ERR                                      "NYXTP_COORDBUF_ERR"

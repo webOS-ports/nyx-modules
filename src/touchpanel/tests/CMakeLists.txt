@@ -5,3 +5,7 @@
 webos_add_test(test_touchpanel_wake
 		SOURCES test_touchpanel_wake.c
 		LIBRARIES ${NYXLIB_LDFLAGS} ${GLIB2_LDFLAGS} ${PMLOG_LDFLAGS} -lrt -lpthread)
+
+webos_add_test(test_touchpanel_hotplug
+		SOURCES test_touchpanel_hotplug.c
+		LIBRARIES ${NYXLIB_LDFLAGS} ${GLIB2_LDFLAGS} ${PMLOG_LDFLAGS} ${MTDEV_LDFLAGS} -lrt -lpthread -lm)
