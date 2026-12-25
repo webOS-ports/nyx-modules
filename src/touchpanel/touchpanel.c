@@ -163,7 +163,7 @@ static nyx_event_touchpanel_t *touch_event_create()
 {
 	nyx_event_touchpanel_t *event_ptr;
 	event_ptr =
-	    (nyx_event_touchpanel_t *) calloc(sizeof(nyx_event_touchpanel_t), 1);
+	    (nyx_event_touchpanel_t *) calloc(1, sizeof(nyx_event_touchpanel_t));
 
 	if (NULL == event_ptr)
 	{
@@ -623,7 +623,7 @@ nyx_error_t nyx_module_open(nyx_instance_t i, nyx_device_t **d)
 {
 
 	touchpanel_device_t *touchpanel_device = (touchpanel_device_t *) calloc(
-	            sizeof(touchpanel_device_t), 1);
+	            1, sizeof(touchpanel_device_t));
 
 	if (G_UNLIKELY(!touchpanel_device))
 	{
@@ -995,6 +995,8 @@ nyx_error_t touchpanel_get_event(nyx_device_t *d, nyx_event_t **e)
 	if (!read_input)
 	{
 		read_input_event();
+		/* Still ours: one that was handed out is no longer pointed to. */
+		free(touch_device->current_event_ptr);
 		touch_device->current_event_ptr = NULL;
 		read_input = 1;
 	}

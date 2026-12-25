@@ -227,6 +227,9 @@ deinit_gesture_state_machine(void)
 			finger = NULL;
 		}
 	}
+
+	/* It can be initialized again, for a touchscreen that comes back. */
+	sFingers = NULL;
 }
 
 void
