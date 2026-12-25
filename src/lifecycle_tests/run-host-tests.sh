@@ -21,7 +21,7 @@ sed -e 's|@WEBOS_INSTALL_WEBOS_SYSCONFDIR@|/etc/palm|' \
     "$top/src/os_info/os_info.c.in" > "$build/gen/os_info.c"
 
 status=0
-for t in ${TESTS:-als battery charger device_info display haptics led_controller led_torch msm_mtp os_info system}; do
+for t in ${TESTS:-als battery charger device_info display haptics led_controller led_torch msm_mtp os_info system system_power}; do
     out=$build/test_lifecycle_$t
     # shellcheck disable=SC2046,SC2086  # pkg-config output and CFLAGS are flag lists
     ${CC:-cc} -std=gnu99 -Wall -Wextra -Wno-unused-parameter -Wno-unused-function \

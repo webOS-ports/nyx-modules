@@ -6,7 +6,8 @@
  * module's own source, and drives it as nyx-lib does: open, use, close, and
  * open again in the same process.
  *
- * The module's file accesses under /sys, /dev, /etc and /run are redirected
+ * The module's file accesses under /sys, /dev, /etc and /run, and to a few
+ * files elsewhere, are redirected
  * into a temporary directory (lc_root), so a test sets up the device it wants
  * there and the sources need no hooks for it.
  */
@@ -47,7 +48,8 @@ static gchar *lc_root;
  * after this one. */
 static const char *lc_path(const char *path)
 {
-	static const char *const dirs[] = { "/sys/", "/dev/", "/etc/", "/run/" };
+	static const char *const dirs[] = { "/sys/", "/dev/", "/etc/", "/run/",
+	                                    "/proc/interrupts", "/var/lib/lxc/", "/usr/bin/umtprd" };
 	static char buf[8][512];
 	static int next;
 	size_t i;
@@ -226,12 +228,26 @@ static inline int lc_entries(const char *path)
 	return count;
 }
 
+/* A thread that has been joined is still listed for a moment. */
+static inline int lc_threads(void)
+{
+	int fewest = G_MAXINT;
+	int n;
+
+	for (n = 0; n < 10; n++) {
+		fewest = MIN(fewest, lc_entries("/proc/self/task"));
+		g_usleep(1000);
+	}
+
+	return fewest;
+}
+
 static inline lc_usage_t lc_usage(void)
 {
 	lc_usage_t usage;
 
 	usage.fds = lc_entries("/proc/self/fd");
-	usage.threads = lc_entries("/proc/self/task");
+	usage.threads = lc_threads();
 	return usage;
 }
 

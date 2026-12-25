@@ -67,4 +67,5 @@ endif()
 
 if(NYXMOD_OW_SYSTEM)
 	add_lifecycle_test(system)
+	add_lifecycle_test(system_power)
 endif()

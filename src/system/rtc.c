@@ -416,7 +416,15 @@ rtc_set_alarm_time(time_t expiry)
 
 	gmtime_r(&expiry, &tm_time);
 	tm_to_rtc_wkalrm(&tm_time, &alarm);
-	return rtc_set_alarm(&alarm);
+
+	if (!rtc_set_alarm(&alarm))
+	{
+		/* Not set, so asking for the same time again has to try again. */
+		rtc_curr_expiry = 0;
+		return false;
+	}
+
+	return true;
 }
 
 /**
@@ -522,6 +530,8 @@ rtc_clear_alarm(void)
 	struct rtc_wkalrm alarm;
 
 	rtc_curr_expiry = 0;
+	/* First, so that it is gone whatever the RTC makes of what follows. */
+	wakeup_alarm_clear();
 	rtc_read_alarm(&alarm);
 
 	if (alarm.enabled)
@@ -558,8 +568,6 @@ rtc_clear_alarm(void)
 			}
 		}
 	}
-
-	wakeup_alarm_clear();
 
 	return true;
 error:

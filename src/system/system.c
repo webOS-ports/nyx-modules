@@ -356,6 +356,7 @@ static int read_wakeup_count(char *buf, size_t len, unsigned int wait_ms)
 	pthread_condattr_t cattr;
 	pthread_t tid;
 	struct timespec deadline;
+	bool done;
 	int ret;
 
 	pthread_mutex_init(&r.lock, NULL);
@@ -393,9 +394,10 @@ static int read_wakeup_count(char *buf, size_t len, unsigned int wait_ms)
 		}
 	}
 
+	done = r.done;
 	pthread_mutex_unlock(&r.lock);
 
-	if (!r.done)
+	if (!done)
 	{
 		pthread_cancel(tid);
 	}
