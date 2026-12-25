@@ -17,3 +17,11 @@ ${CC:-cc} -std=gnu99 -Wall -Wno-unused-function -DTEST_HOST \
     "$here/test_charger_resync.c" "$top/src/utils/utils.c" \
     $(pkg-config --libs glib-2.0 libudev) -o "$out"
 "$out" "$@"
+
+for t in test_chargerlib test_dev_charger; do
+    ${CC:-cc} -std=gnu99 -Wall -Wno-unused-function -DTEST_HOST \
+        -I"$here/stubs" -I"$build/nyxgen" -I"$nyxinc" -I"$top/include/internal" -I"$top/src/utils" \
+        $(pkg-config --cflags glib-2.0 libudev) \
+        "$here/$t.c" $(pkg-config --libs glib-2.0) -lpthread -o "$build/$t"
+    "$build/$t" "$@"
+done

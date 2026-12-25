@@ -120,19 +120,19 @@ static void setTestChargerStatus(nyx_charger_status_t *chargerStatus)
 }
 
 nyx_error_t testChargerInit_retval = NYX_ERROR_NONE;
-nyx_error_t _charger_init(void)
+nyx_error_t core_charger_init(void)
 {
 	return testChargerInit_retval;
 }
 
 nyx_error_t testChargerDeinit_retval = NYX_ERROR_NONE;
-nyx_error_t _charger_deinit(void)
+nyx_error_t core_charger_deinit(void)
 {
 	return testChargerDeinit_retval;
 }
 
 nyx_error_t testChargerReadStatus_retval = NYX_ERROR_NONE;
-nyx_error_t _charger_read_status(nyx_charger_status_t *status)
+nyx_error_t core_charger_read_status(nyx_charger_status_t *status)
 {
 	g_assert_nonnull(status);
 
@@ -146,7 +146,7 @@ nyx_error_t _charger_read_status(nyx_charger_status_t *status)
 }
 
 nyx_error_t testChargerEnableCharging_retval = NYX_ERROR_NONE;
-nyx_error_t _charger_enable_charging(nyx_charger_status_t *status)
+nyx_error_t core_charger_enable_charging(nyx_charger_status_t *status)
 {
 	g_assert_nonnull(status);
 
@@ -161,7 +161,7 @@ nyx_error_t _charger_enable_charging(nyx_charger_status_t *status)
 }
 
 nyx_error_t testChargerDisableCharging_retval = NYX_ERROR_NONE;
-nyx_error_t _charger_disable_charging(nyx_charger_status_t *status)
+nyx_error_t core_charger_disable_charging(nyx_charger_status_t *status)
 {
 	g_assert_nonnull(status);
 
@@ -177,7 +177,7 @@ nyx_error_t _charger_disable_charging(nyx_charger_status_t *status)
 
 nyx_error_t testChargerQueryChargerEvent_retval = NYX_ERROR_NONE;
 nyx_charger_event_t testChargerQueryChargerEvent_retEvent = NYX_NO_NEW_EVENT;
-nyx_error_t _charger_query_charger_event(nyx_charger_event_t *event)
+nyx_error_t core_charger_query_charger_event(nyx_charger_event_t *event)
 {
 	g_assert_nonnull(event);
 	*event = testChargerQueryChargerEvent_retEvent;
