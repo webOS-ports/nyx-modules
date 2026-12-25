@@ -24,6 +24,7 @@
 
 #include "parser_nmea.h"
 
+#include <algorithm>
 #include <cstring>
 #include <sys/time.h>
 #include <thread>
@@ -93,7 +94,9 @@ bool ParserNmea::SetGpsGSV_Data(CNMEAParserData::GSV_DATA_T* gsvData, char *nmea
     GpsSvStatus sv_status;
     memset(&sv_status, 0, sizeof(GpsSvStatus));
 
-    sv_status.num_svs = gsvData->nSatsInView;
+    // The receiver's own number, which nothing has checked: more than there is
+    // room for would write past the end of the list.
+    sv_status.num_svs = std::clamp(gsvData->nSatsInView, 0, NYX_GPS_MAX_SVS);
     for(auto i = 0; i < sv_status.num_svs; i++)
     {
         sv_status.sv_list[i].prn = gsvData->SatInfo[i].nPRN;

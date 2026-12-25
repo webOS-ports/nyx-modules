@@ -202,7 +202,7 @@ void gps_set_capabilities_cb(uint32_t capabilities)
     (* (nyx_gps_cbs->set_capabilities_cb))(capabilities, nyx_gps_cbs->user_data);
 }
 
-void gps_acquire_wakelock_cb()
+void gps_acquire_wakelock_cb(void)
 {
     if (nyx_gps_cbs == NULL || nyx_gps_cbs->acquire_wakelock_cb == NULL)
         return;
@@ -210,7 +210,7 @@ void gps_acquire_wakelock_cb()
     (* (nyx_gps_cbs->acquire_wakelock_cb))(nyx_gps_cbs->user_data);
 }
 
-void gps_release_wakelock_cb()
+void gps_release_wakelock_cb(void)
 {
     if (nyx_gps_cbs == NULL || nyx_gps_cbs->release_wakelock_cb == NULL)
         return;
@@ -218,7 +218,7 @@ void gps_release_wakelock_cb()
     (* (nyx_gps_cbs->release_wakelock_cb))(nyx_gps_cbs->user_data);
 }
 
-void gps_request_utc_time_cb()
+void gps_request_utc_time_cb(void)
 {
     if (nyx_gps_cbs == NULL || nyx_gps_cbs->request_utc_time_cb == NULL)
         return;

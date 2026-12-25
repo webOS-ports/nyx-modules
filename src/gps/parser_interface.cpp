@@ -22,6 +22,7 @@
 #include <cstring>
 #include "parser_interface.h"
 
+#include <atomic>
 #include <future>
 
 #include "parser_nmea.h"
@@ -32,7 +33,8 @@
 extern "C" {
 #endif
 
-static bool parsing_engine_on = false;
+// Set by the thread that starts and stops, read by the one that parses.
+static std::atomic<bool> parsing_engine_on(false);
 static ParserNmea* parserNmeaObj = nullptr;
 static ParserThreadPool* parserThreadPoolObj = nullptr;
 

@@ -25,6 +25,7 @@
 #ifndef _PARSER_MOCK_H_
 #define _PARSER_MOCK_H_
 
+#include <atomic>
 #include <nmeaparser/NMEAParser.h>
 #include "parser_nmea.h"
 
@@ -50,7 +51,7 @@ private:
     bool createThreadPool();
     FILE *mNmeaFp;
     uint64_t mSeekOffset;
-    ParserThreadPool* mParserThreadPoolObj;
+    std::atomic<ParserThreadPool *> mParserThreadPoolObj;
     bool mStopParser;
     bool mParserRequested;
     ParserInotify *mParserInotifyObj;

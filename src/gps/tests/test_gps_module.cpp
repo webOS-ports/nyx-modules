@@ -4,11 +4,13 @@
 /*
  * Host-side lifecycle test for the GPS module as a whole, from gps.c down to
  * the NMEA parser library, with a pseudo-terminal for the modem's NMEA port:
- * open, start, take fixes, close without stopping, and open again.
+ * open, start, take fixes, close without stopping, and open again; and what
+ * gps.c itself does with what the parser and the client hand it.
  *
  * Build and run: src/gps/tests/run-host-tests.sh
  */
 
+#include <dlfcn.h>
 #include <fcntl.h>
 #include <glib.h>
 #include <glib/gstdio.h>
@@ -17,6 +19,9 @@
 #include <unistd.h>
 
 #include <atomic>
+#include <vector>
+
+#include "../parser_interface.h"
 
 /* Not all of its headers say that they are C. */
 extern "C" {
@@ -33,9 +38,28 @@ nyx_error_t init(nyx_device_handle_t handle, nyx_gps_callbacks_t *gps_cbs,
                  nyx_gps_geofence_callbacks_t *geofence_cbs);
 nyx_error_t start(nyx_device_handle_t handle);
 nyx_error_t stop(nyx_device_handle_t handle);
+nyx_error_t cleanup(nyx_device_handle_t handle);
+nyx_error_t enable_mock(nyx_device_handle_t handle, int32_t enable);
+nyx_error_t set_mock_latency(nyx_device_handle_t handle, int32_t latency);
+nyx_error_t providers_query(nyx_device_handle_t handle, nyx_gps_providers_query_t query,
+                            const char **dest);
+
+/* What the module gives the parser to call. */
+extern GpsCallbacks sGpsCallbacks;
+
+static std::vector<const char *> methods;
+static size_t methods_accepted = G_MAXSIZE;
 
 nyx_error_t nyx_module_register_method(nyx_instance_t, nyx_device_t *, module_method_t,
-                                       const char *) { return NYX_ERROR_NONE; }
+                                       const char *name)
+{
+    if (methods.size() >= methods_accepted)
+        return NYX_ERROR_OUT_OF_MEMORY;
+
+    methods.push_back(name);
+    return NYX_ERROR_NONE;
+}
+
 nyx_error_t nyx_module_set_name(nyx_instance_t, nyx_device_t *, const char *)
 { return NYX_ERROR_NONE; }
 nyx_error_t nyx_module_set_description(nyx_instance_t, nyx_device_t *, const char *)
@@ -47,6 +71,10 @@ struct Client {
     nyx_gps_callbacks_t callbacks;
     std::atomic<int> sentences;
     std::atomic<int> locations;
+    std::atomic<int> sv_reports;
+    std::atomic<int> satellites;
+    std::atomic<int> first_prn;
+    std::atomic<int> first_snr;
 };
 
 static void on_nmea(int64_t, const char *, int, void *user)
@@ -60,6 +88,16 @@ static void on_location(nyx_gps_location_t *location, void *user)
     static_cast<Client *>(user)->locations++;
 }
 
+static void on_satellites(nyx_gps_sv_status_t *status, void *user)
+{
+    Client *client = static_cast<Client *>(user);
+
+    client->satellites = status->num_svs;
+    client->first_prn = status->sv_list[0].prn;
+    client->first_snr = static_cast<int>(status->sv_list[0].snr);
+    client->sv_reports++;
+}
+
 static Client *new_client()
 {
     Client *client = new Client();
@@ -67,9 +105,14 @@ static Client *new_client()
     memset(&client->callbacks, 0, sizeof(client->callbacks));
     client->callbacks.nmea_cb = on_nmea;
     client->callbacks.location_cb = on_location;
+    client->callbacks.sv_status_cb = on_satellites;
     client->callbacks.user_data = client;
     client->sentences = 0;
     client->locations = 0;
+    client->sv_reports = 0;
+    client->satellites = -1;
+    client->first_prn = 0;
+    client->first_snr = 0;
     return client;
 }
 
@@ -172,6 +215,248 @@ static void test_never_started()
     g_assert_cmpint(nyx_module_close(device), ==, NYX_ERROR_NONE);
 }
 
+/* ---------------------------------------------------------- satellites -- */
+
+static void send(const char *body)
+{
+    unsigned sum = 0;
+
+    for (const char *c = body; *c; c++)
+        sum ^= static_cast<unsigned char>(*c);
+
+    gchar *text = g_strdup_printf("$%s*%02X\r\n", body, sum);
+    const ssize_t size = static_cast<ssize_t>(strlen(text));
+
+    g_assert_cmpint(write(port, text, size), ==, size);
+    g_free(text);
+}
+
+static void expect_satellites(const Client *client, const char *body, int count)
+{
+    const int before = client->sv_reports;
+
+    send(body);
+
+    for (int n = 0; n < 200 && client->sv_reports == before; n++)
+        run(10);
+
+    g_assert_cmpint(client->sv_reports, ==, before + 1);
+    g_assert_cmpint(client->satellites, ==, count);
+}
+
+/* The receiver says how many there are; the list has room for 32. */
+static void test_satellites()
+{
+    nyx_device_t *device = NULL;
+    Client *client = new_client();
+
+    g_assert_cmpint(nyx_module_open(NULL, &device), ==, NYX_ERROR_NONE);
+    g_assert_cmpint(init(device, &client->callbacks, NULL, NULL, NULL, NULL, NULL), ==,
+                    NYX_ERROR_NONE);
+    g_assert_cmpint(start(device), ==, NYX_ERROR_NONE);
+    g_assert_true(take_fix(client));
+
+    expect_satellites(client, "GPGSV,1,1,02,07,79,048,42,02,51,062,43", 2);
+    g_assert_cmpint(client->first_prn, ==, 7);
+    g_assert_cmpint(client->first_snr, ==, 42);
+    expect_satellites(client, "GPGSV,1,1,32,07,79,048,42", 32);
+    expect_satellites(client, "GPGSV,1,1,33,07,79,048,42", 32);
+    expect_satellites(client, "GPGSV,1,1,99999,07,79,048,42", 32);
+    expect_satellites(client, "GPGSV,1,1,-3,07,79,048,42", 0);
+
+    g_assert_cmpint(nyx_module_close(device), ==, NYX_ERROR_NONE);
+    delete client;
+}
+
+/* -------------------------------------------------------- gps.c itself -- */
+
+struct Relayed {
+    uint32_t capabilities;
+    int acquired;
+    int released;
+    int utc_requests;
+    int nmea;
+    gchar *sentence;
+};
+
+static void on_capabilities(uint32_t capabilities, void *user)
+{ static_cast<Relayed *>(user)->capabilities = capabilities; }
+static void on_acquire(void *user) { static_cast<Relayed *>(user)->acquired++; }
+static void on_release(void *user) { static_cast<Relayed *>(user)->released++; }
+static void on_utc_request(void *user) { static_cast<Relayed *>(user)->utc_requests++; }
+
+static void on_sentence(int64_t, const char *nmea, int length, void *user)
+{
+    Relayed *relayed = static_cast<Relayed *>(user);
+
+    g_assert_cmpint(strlen(nmea), ==, length);
+    g_free(relayed->sentence);
+    relayed->sentence = g_strdup(nmea);
+    relayed->nmea++;
+}
+
+static void on_thread(void *data) { static_cast<std::atomic<int> *>(data)->store(1); }
+
+static void call_all()
+{
+    GpsLocation location;
+    GpsStatus status;
+    GpsSvStatus satellites;
+
+    memset(&location, 0, sizeof(location));
+    memset(&status, 0, sizeof(status));
+    memset(&satellites, 0, sizeof(satellites));
+    sGpsCallbacks.location_cb(&location);
+    sGpsCallbacks.status_cb(&status);
+    sGpsCallbacks.sv_status_cb(&satellites);
+    sGpsCallbacks.nmea_cb(1, "$GPGGA", 6);
+    sGpsCallbacks.set_capabilities_cb(5);
+    sGpsCallbacks.acquire_wakelock_cb();
+    sGpsCallbacks.release_wakelock_cb();
+    sGpsCallbacks.request_utc_time_cb();
+}
+
+static void test_relays()
+{
+    nyx_device_t *device = NULL;
+    nyx_gps_callbacks_t callbacks;
+    Relayed relayed = {};
+    std::atomic<int> ran(0);
+
+    /* To a client that is not there, and to one that wants none of it. */
+    call_all();
+    memset(&callbacks, 0, sizeof(callbacks));
+    callbacks.user_data = &relayed;
+    g_assert_cmpint(nyx_module_open(NULL, &device), ==, NYX_ERROR_NONE);
+    g_assert_cmpint(init(device, &callbacks, NULL, NULL, NULL, NULL, NULL), ==, NYX_ERROR_NONE);
+    call_all();
+
+    callbacks.set_capabilities_cb = on_capabilities;
+    callbacks.acquire_wakelock_cb = on_acquire;
+    callbacks.release_wakelock_cb = on_release;
+    callbacks.request_utc_time_cb = on_utc_request;
+    callbacks.nmea_cb = on_sentence;
+    call_all();
+    g_assert_cmpint(relayed.capabilities, ==, 5);
+    g_assert_cmpint(relayed.acquired, ==, 1);
+    g_assert_cmpint(relayed.released, ==, 1);
+    g_assert_cmpint(relayed.utc_requests, ==, 1);
+
+    /* Sentences of any length after one another, out of a buffer it keeps. */
+    sGpsCallbacks.nmea_cb(1, "$GPGGA,123519,4807.038", 22);
+    g_assert_cmpstr(relayed.sentence, ==, "$GPGGA,123519,4807.038");
+    sGpsCallbacks.nmea_cb(1, "$GP", 3);
+    g_assert_cmpstr(relayed.sentence, ==, "$GP");
+    sGpsCallbacks.nmea_cb(1, "$GPGSV,1,1,02", 13);
+    g_assert_cmpstr(relayed.sentence, ==, "$GPGSV,1,1,02");
+    g_assert_cmpint(relayed.nmea, ==, 4);
+    sGpsCallbacks.nmea_cb(1, NULL, 3);
+    sGpsCallbacks.nmea_cb(1, "$GP", -1);
+    g_assert_cmpint(relayed.nmea, ==, 4);
+
+    pthread_join(sGpsCallbacks.create_thread_cb("test", on_thread, &ran), NULL);
+    g_assert_cmpint(ran, ==, 1);
+
+    g_assert_cmpint(cleanup(device), ==, NYX_ERROR_NONE);
+    g_assert_cmpint(nyx_module_close(device), ==, NYX_ERROR_NONE);
+    g_free(relayed.sentence);
+}
+
+static void expect_provider(nyx_device_t *device, const char *name, const char *status)
+{
+    const char *found = NULL;
+
+    g_assert_cmpint(providers_query(device, NYX_GPS_PROVIDER_NAME, &found), ==, NYX_ERROR_NONE);
+    g_assert_cmpstr(found, ==, name);
+    g_assert_cmpint(providers_query(device, NYX_GPS_PROVIDER_STATUS, &found), ==,
+                    NYX_ERROR_NONE);
+    g_assert_cmpstr(found, ==, status);
+    g_assert_cmpint(providers_query(device, static_cast<nyx_gps_providers_query_t>(9), &found),
+                    ==, NYX_ERROR_NONE);
+    g_assert_cmpstr(found, ==, "");
+}
+
+static void test_mock_settings()
+{
+    nyx_device_t *device = NULL;
+    GKeyFile *conf = g_key_file_new();
+
+    g_assert_cmpint(nyx_module_open(NULL, &device), ==, NYX_ERROR_NONE);
+    expect_provider(device, "NA", "NA");
+    g_assert_cmpint(enable_mock(device, 1), ==, NYX_ERROR_NONE);
+    expect_provider(device, "Mock", "Enabled");
+    /* Each keeps what the other set. */
+    g_assert_cmpint(set_mock_latency(device, 6), ==, NYX_ERROR_NONE);
+    g_assert_cmpint(enable_mock(device, 0), ==, NYX_ERROR_NONE);
+    expect_provider(device, "NA", "NA");
+    g_assert_true(g_key_file_load_from_file(conf, GPS_MOCK_CONF_PATH, G_KEY_FILE_NONE, NULL));
+    g_assert_cmpint(g_key_file_get_integer(conf, "GPSMOCK", "LATENCY", NULL), ==, 6);
+    g_assert_false(g_key_file_get_boolean(conf, "GPSMOCK", "MOCK", NULL));
+    g_key_file_free(conf);
+    g_unlink(GPS_MOCK_CONF_PATH);
+    g_assert_cmpint(nyx_module_close(device), ==, NYX_ERROR_NONE);
+}
+
+static void test_wrong_handle()
+{
+    nyx_device_t *device = NULL;
+    nyx_device_t other;
+    nyx_gps_callbacks_t callbacks;
+    const char *found = NULL;
+
+    memset(&other, 0, sizeof(other));
+    memset(&callbacks, 0, sizeof(callbacks));
+
+    /* Before it is opened, and then with something else than the device. */
+    for (int n = 0; n < 2; n++) {
+        const nyx_error_t error = n ? NYX_ERROR_INVALID_HANDLE : NYX_ERROR_DEVICE_NOT_EXIST;
+
+        g_assert_cmpint(init(&other, &callbacks, NULL, NULL, NULL, NULL, NULL), ==, error);
+        g_assert_cmpint(start(&other), ==, error);
+        g_assert_cmpint(stop(&other), ==, error);
+        g_assert_cmpint(cleanup(&other), ==, error);
+        g_assert_cmpint(enable_mock(&other, 1), ==, error);
+        g_assert_cmpint(set_mock_latency(&other, 1), ==, error);
+        g_assert_cmpint(providers_query(&other, NYX_GPS_PROVIDER_NAME, &found), ==, error);
+        g_assert_cmpint(nyx_module_close(NULL), ==, NYX_ERROR_INVALID_VALUE);
+
+        if (!n)
+            g_assert_cmpint(nyx_module_open(NULL, &device), ==, NYX_ERROR_NONE);
+    }
+
+    g_assert_cmpint(init(device, NULL, NULL, NULL, NULL, NULL, NULL), ==,
+                    NYX_ERROR_INVALID_HANDLE);
+    g_assert_cmpint(nyx_module_open(NULL, NULL), ==, NYX_ERROR_INVALID_VALUE);
+    g_assert_cmpint(nyx_module_close(device), ==, NYX_ERROR_NONE);
+}
+
+/* nyx-lib looks the methods up by name once they are called. */
+static void test_methods()
+{
+    nyx_device_t *device = NULL;
+
+    methods.clear();
+    g_assert_cmpint(nyx_module_open(NULL, &device), ==, NYX_ERROR_NONE);
+    g_assert_cmpint(methods.size(), >, 20);
+
+    for (const char *name : methods) {
+        if (!dlsym(RTLD_DEFAULT, name))
+            g_error("no method %s", name);
+    }
+
+    g_assert_cmpint(nyx_module_close(device), ==, NYX_ERROR_NONE);
+
+    /* One it does not take: nothing is left open. */
+    device = NULL;
+    methods.clear();
+    methods_accepted = 3;
+    g_assert_cmpint(nyx_module_open(NULL, &device), ==, NYX_ERROR_OUT_OF_MEMORY);
+    g_assert_null(device);
+    methods_accepted = G_MAXSIZE;
+    g_assert_cmpint(nyx_module_open(NULL, &device), ==, NYX_ERROR_NONE);
+    g_assert_cmpint(nyx_module_close(device), ==, NYX_ERROR_NONE);
+}
+
 int main(int argc, char **argv)
 {
     g_test_init(&argc, &argv, NULL);
@@ -187,6 +472,12 @@ int main(int argc, char **argv)
     g_test_add_func("/gps/module/never-started", test_never_started);
     g_test_add_func("/gps/module/stop-and-close", test_stop_and_close);
     g_test_add_func("/gps/module/close-without-stop", test_close_without_stop);
+
+    g_test_add_func("/gps/module/satellites", test_satellites);
+    g_test_add_func("/gps/module/relays", test_relays);
+    g_test_add_func("/gps/module/mock-settings", test_mock_settings);
+    g_test_add_func("/gps/module/wrong-handle", test_wrong_handle);
+    g_test_add_func("/gps/module/methods", test_methods);
 
     const int result = g_test_run();
     g_unlink(GPS_CONFIG_FILE_PATH);

@@ -28,8 +28,11 @@
 
 #define GPS_MOCK_INFO         "GPSMOCK"
 #define DEFAULT_LATENCY       2
-static const char* const mock_conf_path_name G_GNUC_UNUSED =
-    "/etc/location/mock.conf";
+/* Overridable so that the tests can use a file of their own. */
+#ifndef GPS_MOCK_CONF_PATH
+#define GPS_MOCK_CONF_PATH "/etc/location/mock.conf"
+#endif
+static const char* const mock_conf_path_name G_GNUC_UNUSED = GPS_MOCK_CONF_PATH;
 
 static inline GKeyFile *load_conf_file(const char *file_path_name)
 {
