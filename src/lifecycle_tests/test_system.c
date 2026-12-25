@@ -49,6 +49,24 @@ static int fake_rtc_ioctl(int fd, unsigned long request, void *argument)
 
 #define ioctl(fd, request, argument) fake_rtc_ioctl(fd, request, argument)
 
+/* What the wakeup timer was last set to, zero when it was disarmed. Asking the
+ * timer does not do: one that can wake the device, which takes root, goes on
+ * reporting the time that was left when it was disarmed. */
+static time_t timer_set_to;
+
+static int watched_settime(int fd, int flags, const struct itimerspec *value,
+                           struct itimerspec *old)
+{
+	const int result = timerfd_settime(fd, flags, value, old);
+
+	if (result == 0)
+		timer_set_to = value->it_value.tv_sec;
+
+	return result;
+}
+
+#define timerfd_settime(fd, flags, value, old) watched_settime(fd, flags, value, old)
+
 #include "../system/alarm.c"
 #include "../system/rtc.c"
 #include "../system/system.c"
@@ -243,7 +261,6 @@ static void test_alarm_refused(void)
 /* The wakeup timer goes with the alarm, also when the RTC keeps its own. */
 static void test_clear_refused(void)
 {
-	struct itimerspec left;
 	int node, failures;
 
 	lc_setup();
@@ -254,14 +271,11 @@ static void test_clear_refused(void)
 	for (failures = 1; failures <= 2; failures++) {
 		g_assert_cmpint(system_set_alarm(device, time(NULL) + 9000 + failures, NULL, NULL), ==,
 		                NYX_ERROR_NONE);
-		g_assert_cmpint(timerfd_gettime(alarm_fd, &left), ==, 0);
-		g_assert_cmpint(left.it_value.tv_sec, >, 0);
+		g_assert_cmpint(timer_set_to, >, 0);
 		broken(RTC_WKALM_SET, failures);
 		g_assert_cmpint(system_set_alarm(device, 0, NULL, NULL), ==, NYX_ERROR_NONE);
 		g_assert_cmpint(rtc_alarm.enabled, ==, failures == 2);
-		g_assert_cmpint(timerfd_gettime(alarm_fd, &left), ==, 0);
-		g_assert_cmpint(left.it_value.tv_sec, ==, 0);
-		g_assert_cmpint(left.it_value.tv_nsec, ==, 0);
+		g_assert_cmpint(timer_set_to, ==, 0);
 	}
 
 	g_assert_cmpint(nyx_module_close(device), ==, NYX_ERROR_NONE);
