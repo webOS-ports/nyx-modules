@@ -635,10 +635,14 @@ static bool lights_hal_set(struct light_device_t *device, int r, int g, int b,
 	return true;
 }
 
-/* The HAL takes a greyscale colour for a brightness-only light. */
-static bool lights_hal_set_brightness(struct light_device_t *device, int level)
+/*
+ * A percentage, as sysfs_light_set_percent() takes. The HAL wants a greyscale
+ * colour for a brightness-only light, of which 255 is full brightness.
+ */
+static bool lights_hal_set_brightness(struct light_device_t *device, int percent)
 {
-	int v = (level < 0) ? 0 : (level > 255) ? 255 : level;
+	int pct = (percent < 0) ? 0 : (percent > 100) ? 100 : percent;
+	int v = (pct * 255 + 50) / 100;
 
 	return lights_hal_set(device, v, v, v, 0, 0);
 }
