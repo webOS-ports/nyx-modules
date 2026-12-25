@@ -26,3 +26,13 @@ for variant in device emulator; do
     echo "== test_keys_lookup ($variant)"
     "$out" "$@"
 done
+
+out=$build/test_keys_module
+# shellcheck disable=SC2046,SC2086  # pkg-config output and CFLAGS are flag lists
+${CC:-cc} -std=gnu99 -D_GNU_SOURCE -Wall -Wextra -Wno-unused-parameter \
+    ${CFLAGS:-} \
+    -I"$top/src/system/tests/stubs" -I"$build/nyxgen" -I"$nyxinc" -I"$top/include/internal" \
+    $(pkg-config --cflags glib-2.0) \
+    "$here/test_keys_module.c" $(pkg-config --libs glib-2.0) -lpthread -o "$out"
+echo "== test_keys_module"
+"$out" "$@"

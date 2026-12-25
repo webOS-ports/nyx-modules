@@ -24,6 +24,7 @@
 #include <errno.h>
 #include <poll.h>
 #include <string.h>
+#include <sys/eventfd.h>
 #include <sys/inotify.h>
 #include <glib.h>
 #include <stdio.h>
@@ -40,7 +41,10 @@
 
 NYX_DECLARE_MODULE(NYX_DEVICE_KEYS, "Keys");
 
+/* Overridable so a host-side test can point at a fixture instead. */
+#ifndef NYX_CONF_FILE
 #define NYX_CONF_FILE           "/etc/nyx.conf"
+#endif
 #define NYX_CONF_GROUP_KEYS     "module.keys"
 #define NYX_CONF_KEY_PATHS      "paths"
 
@@ -48,7 +52,7 @@ NYX_DECLARE_MODULE(NYX_DEVICE_KEYS, "Keys");
 
 int keypad_event_fd[MAX_INPUT_NODES];
 int num_keypad_event_fd = 0;
-int keypad_notifier_pipe_fds[2];
+int keypad_notifier_pipe_fds[2] = { -1, -1 };
 
 /* How often to retry a missing node while one is outstanding.  IN_CREATE can
  * arrive before udev has finished setting the permissions, so the open that
@@ -76,16 +80,24 @@ static pthread_mutex_t notify_mutex = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t  notify_cond  = PTHREAD_COND_INITIALIZER;
 static bool            notify_pending = false;
 
-static void notifier_wait_until_drained(void)
+/* Set by nyx_module_close(): the notifier thread has to end. */
+static bool            notify_stop = false;
+
+/* False if the thread has to end instead of polling again. */
+static bool notifier_wait_until_drained(void)
 {
+	bool go_on;
+
 	pthread_mutex_lock(&notify_mutex);
 
-	while (notify_pending)
+	while (notify_pending && !notify_stop)
 	{
 		pthread_cond_wait(&notify_cond, &notify_mutex);
 	}
 
+	go_on = !notify_stop;
 	pthread_mutex_unlock(&notify_mutex);
+	return go_on;
 }
 
 static void notifier_mark_pending(void)
@@ -102,7 +114,18 @@ static void notifier_mark_drained(void)
 	pthread_cond_signal(&notify_cond);
 	pthread_mutex_unlock(&notify_mutex);
 }
-pthread_t notifier_thread;
+static pthread_t notifier_thread;
+static bool notifier_running = false;
+
+/* Written to on close, to get the notifier thread out of its poll(). */
+static int notifier_stop_fd = -1;
+
+/*
+ * Guards keypad_event_fd. Only the notifier thread opens and closes the nodes
+ * while it runs; the main thread takes this so that a descriptor it is reading
+ * is not closed, and its number not reused, under it.
+ */
+static pthread_mutex_t fd_mutex = PTHREAD_MUTEX_INITIALIZER;
 
 /**
  * This is modeled after the linux input event interface events.
@@ -270,14 +293,19 @@ static void reap_dead_event_fds(struct pollfd *fds)
 
 void *notifier_thread_func(void *user_data)
 {
-    struct pollfd fds[MAX_INPUT_NODES + 1];
-    int event = 1, n, have_input, nfds, timeout;
-    int missing = count_missing_event_fds();
+    struct pollfd fds[MAX_INPUT_NODES + 2];
+    int event = 1, n, have_input, nfds, timeout, watch_slot;
+    int missing;
+
+    pthread_mutex_lock(&fd_mutex);
+    missing = count_missing_event_fds();
+    pthread_mutex_unlock(&fd_mutex);
 
     while (1) {
         /* Do not poll again until the main thread has read what the last
          * notification was about, or this spins on the same pending event. */
-        notifier_wait_until_drained();
+        if (!notifier_wait_until_drained())
+            break;
 
         /* Rebuilt every pass: reap_dead_event_fds() can retire a descriptor
          * and reopen_missing_event_fds() can restore one, and a retired slot
@@ -289,6 +317,12 @@ void *notifier_thread_func(void *user_data)
         }
         nfds = num_keypad_event_fd;
 
+        fds[nfds].fd = notifier_stop_fd;
+        fds[nfds].events = POLLIN;
+        fds[nfds].revents = 0;
+        nfds++;
+
+        watch_slot = nfds;
         if (input_watch_fd >= 0) {
             fds[nfds].fd = input_watch_fd;
             fds[nfds].events = POLLIN;
@@ -304,14 +338,21 @@ void *notifier_thread_func(void *user_data)
 
         /* Timed out with something still missing: retry it. */
         if (ret_val == 0) {
+            pthread_mutex_lock(&fd_mutex);
             missing = reopen_missing_event_fds();
+            pthread_mutex_unlock(&fd_mutex);
             continue;
         }
 
+        if (fds[num_keypad_event_fd].revents & POLLIN)
+            break;
+
+        pthread_mutex_lock(&fd_mutex);
+
         if (input_watch_fd >= 0 &&
-            (fds[num_keypad_event_fd].revents & POLLIN)) {
+            (fds[watch_slot].revents & POLLIN)) {
             drain_input_watch();
-            missing = reopen_missing_event_fds();
+            reopen_missing_event_fds();
         }
 
         have_input = 0;
@@ -322,6 +363,7 @@ void *notifier_thread_func(void *user_data)
 
         reap_dead_event_fds(fds);
         missing = count_missing_event_fds();
+        pthread_mutex_unlock(&fd_mutex);
 
         /* A descriptor hung up and has now been retired.  Waking the main
          * thread would only buy it an empty read, so go straight back to
@@ -349,7 +391,7 @@ void *notifier_thread_func(void *user_data)
 static nyx_event_keys_t *keys_event_create()
 {
 	nyx_event_keys_t *event_ptr = (nyx_event_keys_t *) calloc(
-	                                  sizeof(nyx_event_keys_t), 1);
+	                                  1, sizeof(nyx_event_keys_t));
 
 	if (NULL == event_ptr)
 	{
@@ -379,6 +421,67 @@ nyx_error_t keys_release_event(nyx_device_t *d, nyx_event_t *e)
 	return NYX_ERROR_NONE;
 }
 
+#define MAX_EVENTS      64
+
+/* What the last read brought, and how much of it was handed out. */
+static InputEvent_t raw_events[MAX_EVENTS];
+static int event_count = 0;
+static int event_iter = 0;
+
+static void close_fd(int *fd)
+{
+	if (*fd >= 0)
+	{
+		close(*fd);
+		*fd = -1;
+	}
+}
+
+/* End the notifier thread and give everything back, as far as nyx_module_open()
+ * got. nyx unloads the module after this, so the thread may not outlive it. */
+static void close_input(void)
+{
+	int n;
+
+	if (notifier_running)
+	{
+		const uint64_t stop = 1;
+
+		pthread_mutex_lock(&notify_mutex);
+		notify_stop = true;
+		pthread_cond_signal(&notify_cond);
+		pthread_mutex_unlock(&notify_mutex);
+
+		if (write(notifier_stop_fd, &stop, sizeof(stop)) < 0)
+		{
+			nyx_error(MSGID_NYX_MOD_KEYS_OPEN_ERR, 0,
+			          "Failed to stop the notifier thread (%s)", strerror(errno));
+		}
+
+		pthread_join(notifier_thread, NULL);
+		notifier_running = false;
+	}
+
+	notify_stop = false;
+	notify_pending = false;
+
+	for (n = 0; n < num_keypad_event_fd; n++)
+	{
+		close_fd(&keypad_event_fd[n]);
+		g_free(keypad_event_path[n]);
+		keypad_event_path[n] = NULL;
+	}
+
+	num_keypad_event_fd = 0;
+	event_count = 0;
+	event_iter = 0;
+
+	close_fd(&input_watch_fd);
+	close_fd(&notifier_stop_fd);
+	close_fd(&keypad_notifier_pipe_fds[0]);
+	close_fd(&keypad_notifier_pipe_fds[1]);
+}
+
 nyx_error_t nyx_module_open(nyx_instance_t i, nyx_device_t **d)
 {
     guint num_paths;
@@ -399,7 +502,7 @@ nyx_error_t nyx_module_open(nyx_instance_t i, nyx_device_t **d)
         return NYX_ERROR_NOT_FOUND;
     }
 
-    for (n = 0; n < num_paths; n++) {
+    for (n = 0; n < (int) num_paths; n++) {
         path = input_paths[n];
 
         /* The configured list is separator terminated, which leaves a
@@ -428,17 +531,20 @@ nyx_error_t nyx_module_open(nyx_instance_t i, nyx_device_t **d)
         num_keypad_event_fd++;
     }
 
+    g_strfreev(input_paths);
+
     if (num_keypad_event_fd == 0)
     {
         return NYX_ERROR_NOT_FOUND;
     }
 
-	keys_device_t *keys_device = (keys_device_t *) calloc(sizeof(keys_device_t),
-	                             1);
+	keys_device_t *keys_device = (keys_device_t *) calloc(1,
+	                             sizeof(keys_device_t));
 
 	if (G_UNLIKELY(!keys_device))
 	{
 		nyx_error(MSGID_NYX_MOD_KEY_OUT_OF_MEM, 0, "Out of memory");
+		close_input();
 		return NYX_ERROR_OUT_OF_MEMORY;
 	}
 
@@ -449,12 +555,17 @@ nyx_error_t nyx_module_open(nyx_instance_t i, nyx_device_t **d)
 	nyx_module_register_method(i, (nyx_device_t *) keys_device,
 	                           NYX_RELEASE_EVENT_MODULE_METHOD, "keys_release_event");
 
-	*d = (nyx_device_t *) keys_device;
-
     if (pipe2(keypad_notifier_pipe_fds, O_NONBLOCK) < 0)
     {
         nyx_error(MSGID_NYX_MOD_KEYS_OPEN_ERR, 0, "Failed to create notifier pipe");
-        return NYX_ERROR_GENERIC;
+        goto error;
+    }
+
+    notifier_stop_fd = eventfd(0, EFD_CLOEXEC);
+    if (notifier_stop_fd < 0)
+    {
+        nyx_error(MSGID_NYX_MOD_KEYS_OPEN_ERR, 0, "Failed to create stop event");
+        goto error;
     }
 
     setup_input_watch();
@@ -462,10 +573,17 @@ nyx_error_t nyx_module_open(nyx_instance_t i, nyx_device_t **d)
     if (pthread_create(&notifier_thread, NULL, notifier_thread_func, NULL) != 0)
     {
         nyx_error(MSGID_NYX_MOD_KEYS_OPEN_ERR, 0, "Failed to create notifier thread");
-        return NYX_ERROR_GENERIC;
+        goto error;
     }
 
+    notifier_running = true;
+    *d = (nyx_device_t *) keys_device;
     return NYX_ERROR_NONE;
+
+error:
+    close_input();
+    free(keys_device);
+    return NYX_ERROR_GENERIC;
 }
 
 nyx_error_t nyx_module_close(nyx_device_t *d)
@@ -481,6 +599,8 @@ nyx_error_t nyx_module_close(nyx_device_t *d)
 	{
 		keys_release_event(d, (nyx_event_t *) keys_device->current_event_ptr);
 	}
+
+	close_input();
 
 	nyx_debug("Freeing keys %p", d);
 	free(d);
@@ -526,14 +646,18 @@ int read_input_event(InputEvent_t* pEvents, int maxEvents)
     while (read(keypad_notifier_pipe_fds[0], &event, sizeof(int)) > 0)
         ;
 
+    pthread_mutex_lock(&fd_mutex);
+
     for (n = 0; n < num_keypad_event_fd; n++) {
         fds[n].fd = keypad_event_fd[n];
         fds[n].events = POLLIN;
+        fds[n].revents = 0;
     }
 
     int ret_val = poll(fds, num_keypad_event_fd, 0);
     if (ret_val <= 0)
     {
+        pthread_mutex_unlock(&fd_mutex);
         notifier_mark_drained();
         return 0;
     }
@@ -575,8 +699,8 @@ int read_input_event(InputEvent_t* pEvents, int maxEvents)
                     /*
                      * EOF on an input node. A zero return matched neither of the
                      * other two arms, so this read a dead descriptor in a tight
-                     * loop for ever. reap_dead_event_fds() below retires the
-                     * node; just stop reading it.
+                     * loop for ever. The notifier thread retires the node;
+                     * just stop reading it.
                      */
                     nyx_error(MSGID_NYX_MOD_KEY_EVENT_READ_ERR, 0, "Keypad event file returned EOF");
                     break;
@@ -590,9 +714,9 @@ int read_input_event(InputEvent_t* pEvents, int maxEvents)
         }
     }
 
-	/* Same hangup sweep as the notifier thread: whichever side sees a dead
-	 * descriptor first is the one that retires it. */
-	reap_dead_event_fds(fds);
+	/* A dead descriptor is left to the notifier thread, which sees the hangup
+	 * as soon as it polls again. */
+	pthread_mutex_unlock(&fd_mutex);
 
 	/* Descriptors are drained now, so the notifier thread may poll again. */
 	notifier_mark_drained();
@@ -600,15 +724,8 @@ int read_input_event(InputEvent_t* pEvents, int maxEvents)
 	return numEvents;
 }
 
-#define MAX_EVENTS      64
-
 nyx_error_t keys_get_event(nyx_device_t *d, nyx_event_t **e)
 {
-	static InputEvent_t raw_events[MAX_EVENTS];
-
-	static int event_count = 0;
-	static int event_iter = 0;
-
 	keys_device_t *keys_device = (keys_device_t *) d;
 
 	/*
@@ -617,6 +734,8 @@ nyx_error_t keys_get_event(nyx_device_t *d, nyx_event_t **e)
 	if (!event_iter)
 	{
 		event_count = read_input_event(raw_events, MAX_EVENTS);
+		/* Still ours: one that was handed out is no longer pointed to. */
+		free(keys_device->current_event_ptr);
 		keys_device->current_event_ptr = NULL;
 	}
 
