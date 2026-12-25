@@ -945,8 +945,6 @@ nyx_error_t nyx_module_open(nyx_instance_t i, nyx_device_t **d)
 	                           NYX_LED_CONTROLLER_GET_STATE_MODULE_METHOD,
 	                           "led_controller_get_state");
 
-	*d = nyxDev;
-
 	/*
 	 * Every light is probed independently, and the HAL is preferred only where
 	 * it actually answers. A device can have a HAL that lights the display while
@@ -982,8 +980,12 @@ nyx_error_t nyx_module_open(nyx_instance_t i, nyx_device_t **d)
 	{
 		nyx_error(MSGID_NYX_MOD_LED_NODEVICE_ERR, 0,
 		          "Found no backlight, keypad light or notification LED");
+		/* nyx-lib does not close a device whose open failed. */
+		free(nyxDev);
 		return NYX_ERROR_DEVICE_UNAVAILABLE;
 	}
+
+	*d = nyxDev;
 
 	return NYX_ERROR_NONE;
 }

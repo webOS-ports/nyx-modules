@@ -234,7 +234,7 @@ static int _read_optional_value(const char *path)
 		return -1;
 	}
 
-	return nyx_utils_read_value(path);
+	return nyx_utils_read_value((char *) path);
 }
 
 /* No pack a device carries is anywhere near a thousand amp-hours. */

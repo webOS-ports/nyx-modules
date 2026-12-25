@@ -127,7 +127,7 @@ nyx_error_t als_release_event(nyx_device_t *device, nyx_event_t *event)
 static nyx_event_sensor_als_t *als_event_create(void)
 {
 	nyx_event_sensor_als_t* event = (nyx_event_sensor_als_t*)
-		calloc(sizeof(nyx_event_sensor_als_t), 1);
+		calloc(1, sizeof(nyx_event_sensor_als_t));
 
 	if (event == NULL)
 		return NULL;
@@ -409,7 +409,7 @@ nyx_error_t als_set_report_rate(nyx_device_t *device, nyx_report_rate_t rate)
 
 nyx_error_t nyx_module_open(nyx_instance_t i, nyx_device_t** device)
 {
-	als_device_t *als_device = (als_device_t*) calloc(sizeof(als_device_t), 1);
+	als_device_t *als_device = (als_device_t*) calloc(1, sizeof(als_device_t));
 
 	if (G_UNLIKELY(!als_device))
 		return NYX_ERROR_OUT_OF_MEMORY;
@@ -474,6 +474,7 @@ nyx_error_t nyx_module_open(nyx_instance_t i, nyx_device_t** device)
 			nyx_error(MSGID_NYX_MOD_ALS_OPEN_ERR, 0,
 			          "Failed to create ALS sampling timer: %s", strerror(errno));
 			g_free(als_device->iio_raw_path);
+			g_free(als_device->enable_path);
 			free(als_device);
 			return NYX_ERROR_GENERIC;
 		}
@@ -736,6 +737,8 @@ nyx_error_t als_get_event(nyx_device_t* device, nyx_event_t** event)
 	if(!als_device->event_iter) {
 		als_device->event_count = read_input_event(als_device->fd, als_device->raw_events,
 											MAX_EVENTS);
+		/* Still ours: one that was handed out is no longer pointed to. */
+		free(als_device->current_event_ptr);
 		als_device->current_event_ptr = NULL;
 	}
 

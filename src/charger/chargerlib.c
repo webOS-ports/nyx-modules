@@ -56,7 +56,7 @@ nyx_error_t nyx_module_open(nyx_instance_t i, nyx_device_t **d)
 		return NYX_ERROR_TOO_MANY_OPENS;
 	}
 
-	nyxDev = (nyx_device_t *)calloc(sizeof(nyx_device_t), 1);
+	nyxDev = (nyx_device_t *)calloc(1, sizeof(nyx_device_t));
 
 	if (NULL == nyxDev)
 	{
@@ -112,6 +112,16 @@ nyx_error_t nyx_module_close(nyx_device_t *d)
 	if (NULL != nyxDev)
 	{
 		result = core_charger_deinit();
+
+		/*
+		 * Forget the client's callbacks along with their contexts: those are
+		 * the client's memory, which it may free once it has closed the device.
+		 */
+		charger_status_callback = NULL;
+		charger_status_callback_context = NULL;
+		state_change_callback = NULL;
+		state_change_callback_context = NULL;
+
 		free(nyxDev);
 		nyxDev = NULL;
 	}

@@ -65,8 +65,9 @@ nyx_error_t nyx_module_open(nyx_instance_t i, nyx_device_t **d)
 {
 	if (nyxDev)
 	{
+		/* Not "no error": there would be no device to go with it. */
 		nyx_info(MSGID_NYX_MOD_MSMMTP_OPEN_ERR, 0, "MassStorageMode module already open");
-		return NYX_ERROR_NONE;
+		return NYX_ERROR_TOO_MANY_OPENS;
 	}
 
 	nyxDev = (nyx_device_t *)calloc(1, sizeof(nyx_device_t));
@@ -97,6 +98,13 @@ nyx_error_t nyx_module_open(nyx_instance_t i, nyx_device_t **d)
 nyx_error_t nyx_module_close(nyx_device_t *d)
 {
 	mtp_close();
+
+	/* The context is the client's memory, which it may free from here on. */
+	mtp_change_callback = NULL;
+	mtp_change_callback_context = NULL;
+
+	free(nyxDev);
+	nyxDev = NULL;
 	return NYX_ERROR_NONE;
 }
 
@@ -124,8 +132,9 @@ nyx_error_t mtp_set_mode(nyx_device_handle_t handle,
 		if (access("/run/luneos-mtp/reconfiguring", F_OK) != 0) {
 			/* stopping umtprd runs its ExecStopPost gadget cleanup, which
 			 * removes the mtp function and restores the previous gadget */
-			if (system("pidof umtprd > /dev/null") == 0)
-				system("systemctl stop umtprd --no-block");
+			if (system("pidof umtprd > /dev/null") == 0 &&
+			    system("systemctl stop umtprd --no-block") != 0)
+				nyx_debug("Could not stop umtprd");
 		}
 		*ret = NYX_MASS_STORAGE_MODE_SUCCESS;
 		return NYX_ERROR_NONE;
@@ -370,6 +379,9 @@ static gboolean _mtp_monitor_start(void)
 	}
 
 	event_watch = g_io_add_watch(channel, G_IO_IN | G_IO_HUP | G_IO_ERR | G_IO_NVAL, _handle_event, NULL);
+	/* The watch keeps its own reference. The descriptor is the monitor's,
+	 * which closes it; the channel must not. */
+	g_io_channel_unref(channel);
 
 	if (0 == event_watch) {
 		_mtp_monitor_stop();
@@ -441,18 +453,10 @@ void mtp_init(void)
 
 void mtp_close(void)
 {
-	if (channel) {
-		g_io_channel_shutdown(channel, FALSE, NULL);
-		channel = NULL;
-
-		g_source_remove(event_watch);
-	}
-
-	if (mon) {
-		udev_monitor_unref(mon);
-	}
+	_mtp_monitor_stop();
 
 	if (udev) {
 		udev_unref(udev);
+		udev = NULL;
 	}
 }

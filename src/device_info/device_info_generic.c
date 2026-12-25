@@ -480,8 +480,8 @@ nyx_error_t nyx_module_open(nyx_instance_t i, nyx_device_t **d)
 		return NYX_ERROR_INVALID_VALUE;
 	}
 
-	device_info_device_t *device = (device_info_device_t *)calloc(sizeof(
-	                                   device_info_device_t), 1);
+	device_info_device_t *device = (device_info_device_t *)calloc(1,
+	                                   sizeof(device_info_device_t));
 	nyx_error_t error = NYX_ERROR_NONE;
 
 	if (device == NULL)
