@@ -23,6 +23,7 @@
 #ifndef PARSER_THREAD_POOL_H
 #define PARSER_THREAD_POOL_H
 
+#include <atomic>
 #include <vector>
 #include <queue>
 #include <memory>
@@ -39,7 +40,7 @@
 class ParserThreadPool {
 
 private:
-    bool terminate;
+    std::atomic<bool> terminate;
     std::vector< std::thread > workers;
     std::condition_variable condition;
     std::mutex queue_mutex;
@@ -77,8 +78,10 @@ inline ParserThreadPool::ParserThreadPool(size_t threads, unsigned int sleepTime
                             return;
                         task = std::move(this->parser_tasks.front());
                         this->parser_tasks.pop();
+                        // Lets go of the lock, and ends early when it is stopped.
                         if (sleepFor)
-                            std::this_thread::sleep_for (std::chrono::seconds(sleepFor));
+                            this->condition.wait_for(lock, std::chrono::seconds(sleepFor),
+                                [this]{ return this->terminate.load(); });
                     }
 
                     if (this->terminate == false)

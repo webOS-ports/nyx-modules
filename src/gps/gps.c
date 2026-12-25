@@ -86,7 +86,6 @@ static bool                             gps_started = false;
 
 // Lazy instantiation of data structure for callbacks
 nyx_gps_location_t          *nyx_gps_location = NULL;
-nyx_gps_status_t            *nyx_gps_status = NULL;
 nyx_gps_sv_status_t         *nyx_gps_sv_status = NULL;
 
 char                        *nmea_sentence = NULL;
@@ -122,16 +121,16 @@ void gps_status_cb(GpsStatus* status)
     if (nyx_gps_cbs == NULL || nyx_gps_cbs->status_cb == NULL)
         return;
 
-    if (nyx_gps_status == NULL)
-        nyx_gps_status = (nyx_gps_status_t *)malloc(sizeof(nyx_gps_status_t));
+    if (status == NULL)
+        return;
 
-    if (nyx_gps_status && status) {
-        memset(nyx_gps_status, 0, sizeof(nyx_gps_status_t));
-        nyx_gps_status->size = sizeof(nyx_gps_status_t);
-        nyx_gps_status->status = (nyx_gps_status_value_t)status->status;
-    }
+    /* Not a shared one: starting and stopping are reported by different threads. */
+    nyx_gps_status_t gps_status;
+    memset(&gps_status, 0, sizeof(gps_status));
+    gps_status.size = sizeof(gps_status);
+    gps_status.status = (nyx_gps_status_value_t)status->status;
 
-    (* (nyx_gps_cbs->status_cb))(nyx_gps_status, nyx_gps_cbs->user_data);
+    (* (nyx_gps_cbs->status_cb))(&gps_status, nyx_gps_cbs->user_data);
 }
 
 void gps_sv_status_cb(GpsSvStatus* sv_info)
@@ -380,11 +379,6 @@ nyx_error_t nyx_module_close(nyx_device_t *device)
     if (nyx_gps_location != NULL) {
         free(nyx_gps_location);
         nyx_gps_location = NULL;
-    }
-
-    if (nyx_gps_status != NULL) {
-        free(nyx_gps_status);
-        nyx_gps_status = NULL;
     }
 
     if (nyx_gps_sv_status != NULL) {

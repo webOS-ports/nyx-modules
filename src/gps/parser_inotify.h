@@ -63,26 +63,22 @@ ParserInotify::ParserInotify(std::string dirPath, ParserMock* obj)
 }
 
 ParserInotify::~ParserInotify() {
-    if (mFileDescriptor >= 0)
-        close(mFileDescriptor);
+    stopWatch();
 }
 
 gboolean ParserInotify::watch_cb(GIOChannel *source, GIOCondition condition, gpointer data) {
-    nyx_info("MSGID_NMEA_PARSER", 0, "Fun: %s, Line: %d \n", __FUNCTION__, __LINE__);
     if (condition & (G_IO_NVAL | G_IO_ERR | G_IO_HUP))
         return FALSE;
 
-    nyx_info("MSGID_NMEA_PARSER", 0, "Fun: %s, Line: %d \n", __FUNCTION__, __LINE__);
     ParserInotify* parserInotifyObj = static_cast<ParserInotify*>(data);
 
-    char buf [sizeof(struct inotify_event) + NAME_MAX + 1];
+    alignas(struct inotify_event) char buf [sizeof(struct inotify_event) + NAME_MAX + 1];
     gsize bytes_read;
 
     GIOStatus status = g_io_channel_read_chars(source, buf, sizeof(buf), &bytes_read, NULL);
     if (status != G_IO_STATUS_NORMAL)
         return FALSE;
 
-    nyx_info("MSGID_NMEA_PARSER", 0, "Fun: %s, Line: %d \n", __FUNCTION__, __LINE__);
     guint currentLen = 0;
     while (currentLen < bytes_read) {
         struct inotify_event* event = (struct inotify_event*) &buf[currentLen];
@@ -93,25 +89,24 @@ gboolean ParserInotify::watch_cb(GIOChannel *source, GIOCondition condition, gpo
 
         currentLen += sizeof(struct inotify_event) + event->len;
 
-        nyx_info("MSGID_NMEA_PARSER", 0, "Fun: %s, Line: %d \n", __FUNCTION__, __LINE__);
         if ((event->mask & IN_MODIFY) && fileName) {
-            nyx_info("MSGID_NMEA_PARSER", 0, "Fun: %s, Line: %d \n", __FUNCTION__, __LINE__);
             parserInotifyObj->mParserMockObj->parserWatchCb(fileName);
         }
     }
-    nyx_info("MSGID_NMEA_PARSER", 0, "Fun: %s, Line: %d \n", __FUNCTION__, __LINE__);
 
     return TRUE;
 }
 
+// Does nothing when it is watching already.
 bool ParserInotify::startWatch() {
-    nyx_info("MSGID_NMEA_PARSER", 0, "Fun: %s, Line: %d \n", __FUNCTION__, __LINE__);
-    mFileDescriptor = inotify_init();
+    if (mChannel)
+        return true;
+
+    mFileDescriptor = inotify_init1(IN_CLOEXEC | IN_NONBLOCK);
 
     if (mFileDescriptor < 0)
         return false;
 
-    nyx_info("MSGID_NMEA_PARSER", 0, "Fun: %s, Line: %d \n", __FUNCTION__, __LINE__);
     mWatchDescriptor = inotify_add_watch(mFileDescriptor, mDirPath.c_str(), IN_MODIFY);
 
     if (mWatchDescriptor < 0) {
@@ -119,44 +114,32 @@ bool ParserInotify::startWatch() {
         mFileDescriptor = -1;
         return false;
     }
-    nyx_info("MSGID_NMEA_PARSER", 0, "Fun: %s, Line: %d \n", __FUNCTION__, __LINE__);
 
     mChannel = g_io_channel_unix_new(mFileDescriptor);
-    if (!mChannel) {
-        inotify_rm_watch(mFileDescriptor, mWatchDescriptor);
-        mWatchDescriptor = -1;
-        close(mFileDescriptor);
-        mFileDescriptor = -1;
-        return false;
-    }
-    nyx_info("MSGID_NMEA_PARSER", 0, "Fun: %s, Line: %d \n", __FUNCTION__, __LINE__);
 
+    // The channel owns the descriptor from here on.
     g_io_channel_set_close_on_unref(mChannel, TRUE);
     g_io_channel_set_encoding(mChannel, NULL, NULL);
     g_io_channel_set_buffered(mChannel, FALSE);
 
     mWatch = g_io_add_watch(mChannel, (GIOCondition)(G_IO_IN | G_IO_HUP | G_IO_NVAL | G_IO_ERR), watch_cb, this);
 
-    return 0;
+    return true;
 }
 
 void ParserInotify::stopWatch() {
-    nyx_info("MSGID_NMEA_PARSER", 0, "Fun: %s, Line: %d \n", __FUNCTION__, __LINE__);
-    if (mWatch > 0)
-        g_source_remove(mWatch);
+    if (!mChannel)
+        return;
 
-    nyx_info("MSGID_NMEA_PARSER", 0, "Fun: %s, Line: %d \n", __FUNCTION__, __LINE__);
-    if (mWatchDescriptor >= 0)
-        inotify_rm_watch(mFileDescriptor, mWatchDescriptor);
+    g_source_remove(mWatch);
+    mWatch = 0;
 
-    nyx_info("MSGID_NMEA_PARSER", 0, "Fun: %s, Line: %d \n", __FUNCTION__, __LINE__);
-
-    if (mChannel) {
-        g_io_channel_shutdown(mChannel, true, NULL);
-        g_io_channel_unref(mChannel);
-    }
-
-    close(mFileDescriptor);
+    // Closes the descriptor, and with it the watch on the directory.
+    g_io_channel_shutdown(mChannel, FALSE, NULL);
+    g_io_channel_unref(mChannel);
+    mChannel = nullptr;
+    mWatchDescriptor = -1;
+    mFileDescriptor = -1;
 }
 
 #endif //end _PARSER_INOTIFY_H_

@@ -26,6 +26,7 @@
 
 #include <algorithm>
 #include <cstring>
+#include <memory>
 #include <sys/time.h>
 #include <thread>
 #include <time.h>
@@ -84,9 +85,6 @@ bool ParserNmea::SetGpsGGA_Data(CNMEAParserData::GGA_DATA_T* ggaData, char *nmea
     sendLocationUpdates();
     sendNmeaUpdates(nmea_data);
 
-    free(ggaData);
-    free(nmea_data);
-
     return CNMEAParserData::ERROR_OK;
 }
 
@@ -114,8 +112,6 @@ bool ParserNmea::SetGpsGSV_Data(CNMEAParserData::GSV_DATA_T* gsvData, char *nmea
     parser_sv_cb(&sv_status, nullptr);
 
     sendNmeaUpdates(nmea_data);
-    free(gsvData);
-    free(nmea_data);
 
     return CNMEAParserData::ERROR_OK;
 }
@@ -129,8 +125,6 @@ bool ParserNmea::SetGpsGSA_Data(CNMEAParserData::GSA_DATA_T* gsaData, char *nmea
     nyx_debug("    GPS uGGACount: %u\n", gsaData->uGGACount);
 
     sendNmeaUpdates(nmea_data);
-    free(gsaData);
-    free(nmea_data);
 
     return CNMEAParserData::ERROR_OK;
 }
@@ -162,8 +156,6 @@ bool ParserNmea::SetGpsRMC_Data(CNMEAParserData::RMC_DATA_T* rmcData, char *nmea
 
     sendLocationUpdates();
     sendNmeaUpdates(nmea_data);
-    free(rmcData);
-    free(nmea_data);
 
     return CNMEAParserData::ERROR_OK;
 }
@@ -187,6 +179,12 @@ ParserNmea::~ParserNmea()
 
 }
 
+
+// Freed along with the task, also when the pool is stopped before it ran.
+template<class T> static std::shared_ptr<T> owned(T *data)
+{
+    return std::shared_ptr<T>(data, free);
+}
 
 CNMEAParserData::ERROR_E ParserNmea::ProcessRxCommand(char *pCmd, char *pData, char *checksum) {
     // Call base class to process the command
@@ -221,8 +219,8 @@ CNMEAParserData::ERROR_E ParserNmea::ProcessRxCommand(char *pCmd, char *pData, c
 
         if (GetGPGGA(*ggaData) == CNMEAParserData::ERROR_OK) {
             nmeaDataParsed = true;
-            parserThreadPoolObj->enqueue([=](){
-                SetGpsGGA_Data(ggaData, nmea_data);
+            parserThreadPoolObj->enqueue([this, data = owned(ggaData), nmea = owned(nmea_data)](){
+                SetGpsGGA_Data(data.get(), nmea.get());
             });
         }
     }
@@ -236,8 +234,8 @@ CNMEAParserData::ERROR_E ParserNmea::ProcessRxCommand(char *pCmd, char *pData, c
 
         if (GetGPGSV(*gsvData) == CNMEAParserData::ERROR_OK) {
             nmeaDataParsed = true;
-            parserThreadPoolObj->enqueue([=](){
-                SetGpsGSV_Data(gsvData, nmea_data);
+            parserThreadPoolObj->enqueue([this, data = owned(gsvData), nmea = owned(nmea_data)](){
+                SetGpsGSV_Data(data.get(), nmea.get());
             });
            }
     }
@@ -251,8 +249,8 @@ CNMEAParserData::ERROR_E ParserNmea::ProcessRxCommand(char *pCmd, char *pData, c
 
         if (GetGPGSA(*gsaData) == CNMEAParserData::ERROR_OK) {
             nmeaDataParsed = true;
-            parserThreadPoolObj->enqueue([=](){
-                SetGpsGSA_Data(gsaData, nmea_data);
+            parserThreadPoolObj->enqueue([this, data = owned(gsaData), nmea = owned(nmea_data)](){
+                SetGpsGSA_Data(data.get(), nmea.get());
             });
          }
     }
@@ -266,8 +264,8 @@ CNMEAParserData::ERROR_E ParserNmea::ProcessRxCommand(char *pCmd, char *pData, c
 
         if (GetGPRMC(*rmcData) == CNMEAParserData::ERROR_OK) {
             nmeaDataParsed = true;
-            parserThreadPoolObj->enqueue([=](){
-                SetGpsRMC_Data(rmcData, nmea_data);
+            parserThreadPoolObj->enqueue([this, data = owned(rmcData), nmea = owned(nmea_data)](){
+                SetGpsRMC_Data(data.get(), nmea.get());
             });
          }
     }

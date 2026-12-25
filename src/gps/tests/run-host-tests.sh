@@ -48,12 +48,13 @@ $cxx $flags -DGPS_CONFIG_FILE_PATH="\"$build/gpsConfig.conf\"" \
 ${RUNNER:-} "$build/test_gps_device" "$@"
 
 # The module as a whole; gps.c is C. The test looks its methods up by name.
-mock="-DGPS_MOCK_CONF_PATH=\"$build/gpsMock.conf\""
-rm -f "$build/gpsMock.conf"
+mkdir -p "$build/nmea"
+mock="-DGPS_MOCK_CONF_PATH=\"$build/gpsMock.conf\" -DGPS_MOCK_NMEA_DIR=\"$build/nmea\""
+rm -f "$build/gpsMock.conf" "$build/nmea"/*
 inc="-I$top/src/charger/tests/stubs -I$build/nyxgen -I$nyxinc -I$top/include/internal"
-${CC:-cc} -std=gnu99 -g -Wall -Wextra -Wno-unused-parameter ${EXTRA_CXXFLAGS:-} $inc "$mock" \
+${CC:-cc} -std=gnu99 -g -Wall -Wextra -Wno-unused-parameter ${EXTRA_CXXFLAGS:-} $inc $mock \
     $(pkg-config --cflags glib-2.0) -c "$gps/gps.c" -o "$build/gps.o"
-$cxx $flags -DGPS_CONFIG_FILE_PATH="\"$build/gpsModule.conf\"" "$mock" $inc \
+$cxx $flags -DGPS_CONFIG_FILE_PATH="\"$build/gpsModule.conf\"" $mock $inc \
     -I"$build/nmeainc" -I"$build/nmeainc/nmeaparser" \
     $(pkg-config --cflags glib-2.0) \
     "$here/test_gps_module.cpp" "$build/gps.o" "$gps/parser_interface.cpp" \

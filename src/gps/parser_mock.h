@@ -26,6 +26,8 @@
 #define _PARSER_MOCK_H_
 
 #include <atomic>
+#include <mutex>
+#include <sys/types.h>
 #include <nmeaparser/NMEAParser.h>
 #include "parser_nmea.h"
 
@@ -49,11 +51,12 @@ private:
     ~ParserMock();
     int getMockLatency();
     bool createThreadPool();
-    FILE *mNmeaFp;
-    uint64_t mSeekOffset;
+    bool playFile();
+    std::mutex mSession;    // held while parsing, and while the session is ended
+    off_t mSeekOffset;
     std::atomic<ParserThreadPool *> mParserThreadPoolObj;
-    bool mStopParser;
-    bool mParserRequested;
+    std::atomic<bool> mStopParser;
+    std::atomic<bool> mParserRequested;
     ParserInotify *mParserInotifyObj;
 };
 

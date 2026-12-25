@@ -75,6 +75,7 @@ struct Client {
     std::atomic<int> satellites;
     std::atomic<int> first_prn;
     std::atomic<int> first_snr;
+    std::atomic<int> begun;
 };
 
 static void on_nmea(int64_t, const char *, int, void *user)
@@ -98,6 +99,12 @@ static void on_satellites(nyx_gps_sv_status_t *status, void *user)
     client->sv_reports++;
 }
 
+static void on_status(nyx_gps_status_t *status, void *user)
+{
+    if (status->status == NYX_GPS_STATUS_SESSION_BEGIN)
+        static_cast<Client *>(user)->begun++;
+}
+
 static Client *new_client()
 {
     Client *client = new Client();
@@ -106,7 +113,9 @@ static Client *new_client()
     client->callbacks.nmea_cb = on_nmea;
     client->callbacks.location_cb = on_location;
     client->callbacks.sv_status_cb = on_satellites;
+    client->callbacks.status_cb = on_status;
     client->callbacks.user_data = client;
+    client->begun = 0;
     client->sentences = 0;
     client->locations = 0;
     client->sv_reports = 0;
@@ -397,6 +406,206 @@ static void test_mock_settings()
     g_assert_cmpint(nyx_module_close(device), ==, NYX_ERROR_NONE);
 }
 
+/* ----------------------------------------------- playing back a file -- */
+
+#define RECORDING GPS_MOCK_NMEA_DIR "/gps.nmea"
+
+static const char gga_line[] =
+    "$GPGGA,123519,4807.038,N,01131.000,E,1,08,0.9,545.4,M,46.9,M,,*47\r\n";
+
+static void append(const char *path, const char *text)
+{
+    FILE *file = fopen(path, "a");
+
+    g_assert_nonnull(file);
+    g_assert_cmpint(fputs(text, file), >=, 0);
+    g_assert_cmpint(fclose(file), ==, 0);
+}
+
+static void record(int lines)
+{
+    GString *text = g_string_new(NULL);
+
+    for (int n = 0; n < lines; n++)
+        g_string_append(text, gga_line);
+
+    /* Not g_file_set_contents(), which puts another file in its place. */
+    FILE *file = fopen(RECORDING, "w");
+    g_assert_nonnull(file);
+    g_assert_cmpint(fwrite(text->str, 1, text->len, file), ==, text->len);
+    g_assert_cmpint(fclose(file), ==, 0);
+    g_string_free(text, TRUE);
+}
+
+/* How many directories are watched. */
+static int watches()
+{
+    GDir *dir = g_dir_open("/proc/self/fd", 0, NULL);
+    const char *name;
+    int count = 0;
+
+    g_assert_nonnull(dir);
+
+    while ((name = g_dir_read_name(dir))) {
+        gchar *path = g_build_filename("/proc/self/fd", name, NULL);
+        gchar *target = g_file_read_link(path, NULL);
+
+        count += g_strcmp0(target, "anon_inode:inotify") == 0;
+        g_free(target);
+        g_free(path);
+    }
+
+    g_dir_close(dir);
+    return count;
+}
+
+static void expect_sentences(const Client *client, int count)
+{
+    for (int n = 0; n < 300 && client->sentences < count; n++)
+        run(10);
+
+    /* And no more than that. */
+    run(50);
+    g_assert_cmpint(client->sentences, ==, count);
+}
+
+static nyx_device_t *open_mock(Client *client, int latency)
+{
+    nyx_device_t *device = NULL;
+
+    g_assert_cmpint(nyx_module_open(NULL, &device), ==, NYX_ERROR_NONE);
+    g_assert_cmpint(enable_mock(device, 1), ==, NYX_ERROR_NONE);
+    g_assert_cmpint(set_mock_latency(device, latency), ==, NYX_ERROR_NONE);
+    g_assert_cmpint(init(device, &client->callbacks, NULL, NULL, NULL, NULL, NULL), ==,
+                    NYX_ERROR_NONE);
+    return device;
+}
+
+static void test_playback()
+{
+    Client *client = new_client();
+    nyx_device_t *device = open_mock(client, 1);
+
+    /* More than is read at a time, with sentences across the parts. */
+    record(40);
+    g_assert_cmpint(start(device), ==, NYX_ERROR_NONE);
+    expect_sentences(client, 40);
+    g_assert_cmpint(client->locations, ==, 40);
+
+    /* What is added later is played too, each time, and once. */
+    append(RECORDING, gga_line);
+    expect_sentences(client, 41);
+    append(RECORDING, "$GPGSV,1,1,02,07,79,048,42,02,51,062,43*7D\r\n"
+                      "$GPGSA,A,3,04,05,,09,12,,,24,,,,,2.5,1.3,2.1*39\r\n"
+                      "$GPRMC,123519,A,4807.038,N,01131.000,E,022.4,084.4,230394,003.1,W*6A\r\n");
+    expect_sentences(client, 44);
+    g_assert_cmpint(client->satellites, ==, 2);
+    g_assert_cmpint(client->locations, ==, 42);
+
+    const int begun = client->begun;
+    append(GPS_MOCK_NMEA_DIR "/other", gga_line);
+    append(GPS_MOCK_NMEA_DIR "/gps.nmea.old", gga_line);
+    expect_sentences(client, 44);
+    g_assert_cmpint(client->begun, ==, begun);
+    g_assert_cmpint(watches(), ==, 1);
+
+    /* Recorded anew: from its start. */
+    record(3);
+    expect_sentences(client, 47);
+
+    /* Once stopped, not any more; and when started again, from the start. */
+    g_assert_cmpint(stop(device), ==, NYX_ERROR_NONE);
+    g_assert_cmpint(watches(), ==, 0);
+    append(RECORDING, gga_line);
+    expect_sentences(client, 47);
+    g_assert_cmpint(start(device), ==, NYX_ERROR_NONE);
+    expect_sentences(client, 51);
+
+    /* Turned off, and the file gone. */
+    g_assert_cmpint(enable_mock(device, 0), ==, NYX_ERROR_NONE);
+    append(RECORDING, gga_line);
+    expect_sentences(client, 51);
+    g_assert_cmpint(enable_mock(device, 1), ==, NYX_ERROR_NONE);
+    g_assert_cmpint(stop(device), ==, NYX_ERROR_NONE);
+    g_unlink(RECORDING);
+    start(device);
+    expect_sentences(client, 51);
+
+    g_assert_cmpint(nyx_module_close(device), ==, NYX_ERROR_NONE);
+    delete client;
+    g_unlink(GPS_MOCK_CONF_PATH);
+}
+
+/*
+ * Closed at any moment, the file watched or being played, stopped first or not:
+ * nothing is left of it, and a change to the file does not wake it up.
+ */
+static void test_playback_closed()
+{
+    int fds = 0;
+    int threads = 0;
+
+    record(200);
+
+    for (int n = 0; n < 12; n++) {
+        Client *client = new_client();
+        /* The first time to see what the singletons keep; then slowly, too. */
+        nyx_device_t *device = open_mock(client, n % 3 == 1 ? 60 : 1);
+
+        g_assert_cmpint(start(device), ==, NYX_ERROR_NONE);
+
+        if (n % 3 != 2)
+            run(n * 3);
+
+        const gint64 before = g_get_monotonic_time();
+
+        if (n % 2)
+            g_assert_cmpint(stop(device), ==, NYX_ERROR_NONE);
+
+        g_assert_cmpint(nyx_module_close(device), ==, NYX_ERROR_NONE);
+        /* It does not sit out the time between two sentences. */
+        g_assert_cmpint(g_get_monotonic_time() - before, <, 5 * G_USEC_PER_SEC);
+        delete client;
+        g_assert_cmpint(watches(), ==, 0);
+
+        append(RECORDING, gga_line);
+        run(20);
+
+        if (n) {
+            g_assert_cmpint(entries("/proc/self/fd"), ==, fds);
+            g_assert_cmpint(entries("/proc/self/task"), ==, threads);
+        } else {
+            fds = entries("/proc/self/fd");
+            threads = entries("/proc/self/task");
+        }
+    }
+
+    g_unlink(GPS_MOCK_CONF_PATH);
+    g_unlink(RECORDING);
+}
+
+/* The time between two sentences: half of what is asked for, in seconds. */
+static void test_playback_pace()
+{
+    static const int latencies[] = {2, 0, -5};
+
+    for (int latency : latencies) {
+        Client *client = new_client();
+        nyx_device_t *device = open_mock(client, latency);
+        const gint64 before = g_get_monotonic_time();
+
+        record(2);
+        g_assert_cmpint(start(device), ==, NYX_ERROR_NONE);
+        expect_sentences(client, 2);
+        g_assert_cmpint(g_get_monotonic_time() - before, >=, 2 * G_USEC_PER_SEC);
+        g_assert_cmpint(nyx_module_close(device), ==, NYX_ERROR_NONE);
+        delete client;
+    }
+
+    g_unlink(GPS_MOCK_CONF_PATH);
+    g_unlink(RECORDING);
+}
+
 static void test_wrong_handle()
 {
     nyx_device_t *device = NULL;
@@ -476,6 +685,9 @@ int main(int argc, char **argv)
     g_test_add_func("/gps/module/satellites", test_satellites);
     g_test_add_func("/gps/module/relays", test_relays);
     g_test_add_func("/gps/module/mock-settings", test_mock_settings);
+    g_test_add_func("/gps/module/playback", test_playback);
+    g_test_add_func("/gps/module/playback-closed", test_playback_closed);
+    g_test_add_func("/gps/module/playback-pace", test_playback_pace);
     g_test_add_func("/gps/module/wrong-handle", test_wrong_handle);
     g_test_add_func("/gps/module/methods", test_methods);
 

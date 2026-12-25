@@ -32,6 +32,9 @@
 #ifndef GPS_MOCK_CONF_PATH
 #define GPS_MOCK_CONF_PATH "/etc/location/mock.conf"
 #endif
+#ifndef GPS_MOCK_NMEA_DIR
+#define GPS_MOCK_NMEA_DIR "/media/internal/location"
+#endif
 static const char* const mock_conf_path_name G_GNUC_UNUSED = GPS_MOCK_CONF_PATH;
 
 static inline GKeyFile *load_conf_file(const char *file_path_name)
