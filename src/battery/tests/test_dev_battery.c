@@ -383,7 +383,7 @@ int32_t nyx_utils_read_value(char *path)
 												// bad path: print error, force g_assert, and return -1
 												fprintf(stderr, "Bad path (%s) passed to nyx_utils_read_value\n", path);
 
-	g_assert_true(path == (const char *)"Bad path passed to nyx_utils_read_value");
+	g_assert_not_reached();
 	return -1;
 }
 
@@ -646,7 +646,7 @@ gboolean g_file_test(const gchar *path, GFileTest test)
 	{
 		fprintf(stderr, "Un-mocked test (%d) passed to g_file_test\n",
 		        G_FILE_TEST_EXISTS);
-		g_assert_true(path == (const char *)"Un-mocked test passed to g_file_test");
+		g_assert_not_reached();
 		return -1;
 	}
 
@@ -774,7 +774,7 @@ gboolean g_file_test(const gchar *path, GFileTest test)
 												// bad path: print error, force g_assert, and return -1
 												fprintf(stderr, "Bad path (%s) passed to g_file_test\n", path);
 
-	g_assert_true(path == (const char *)"Bad path passed to g_file_test");
+	g_assert_not_reached();
 	return -1;
 }
 

@@ -51,6 +51,8 @@ public:
 
 
 private:
+    // The base class has one without the checksum too, which would be hidden.
+    using CNMEAParser::ProcessRxCommand;
 
     gps_data mGpsData;
     virtual CNMEAParserData::ERROR_E ProcessRxCommand(char *pCmd, char *pData, char *checksum);
