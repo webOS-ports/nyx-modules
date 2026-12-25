@@ -18,6 +18,10 @@
 webos_add_test(test_keys_lookup
 		SOURCES test_keys_lookup.c
 		LIBRARIES ${NYXLIB_LDFLAGS} ${GLIB2_LDFLAGS} ${PMLOG_LDFLAGS} -lrt -lpthread)
+webos_add_test(test_keys_module
+		SOURCES test_keys_module.c
+		LIBRARIES ${NYXLIB_LDFLAGS} ${GLIB2_LDFLAGS} ${PMLOG_LDFLAGS} -lrt -lpthread)
+
 # webos_add_test() makes no target unless tests are built.
 if(TARGET test_keys_lookup AND ${WEBOS_TARGET_MACHINE_IMPL} STREQUAL emulator)
 	target_compile_definitions(test_keys_lookup PRIVATE KEYS_EMULATOR)

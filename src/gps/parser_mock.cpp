@@ -20,6 +20,7 @@
  * *******************************************************************/
 
 #include <cstring>
+#include <sys/stat.h>
 #include <sys/time.h>
 #include <thread>
 #include <time.h>
@@ -30,41 +31,23 @@
 #include "parser_inotify.h"
 #include "parser_interface.h"
 
-const std::string nmea_file_path = "/media/internal/location";
+const std::string nmea_file_path = GPS_MOCK_NMEA_DIR;
 const std::string nmea_file_name = "gps.nmea";
 const std::string nmea_complete_path = nmea_file_path + "/" + nmea_file_name;
 
 ParserMock::ParserMock()
-    : mNmeaFp(nullptr)
-    , mSeekOffset(0)
+    : mSeekOffset(0)
     , mParserThreadPoolObj(nullptr)
     , mStopParser(false)
     , mParserRequested(false)
-    , mParserInotifyObj(nullptr)
+    , mParserInotifyObj(new ParserInotify(nmea_file_path, this))
 {
-
-    mParserInotifyObj = new ParserInotify(nmea_file_path, this);
 }
 
 ParserMock::~ParserMock()
 {
-
-    if (mNmeaFp)
-    {
-        fclose(mNmeaFp);
-    }
-
-    if (mParserInotifyObj)
-    {
-        delete mParserInotifyObj;
-        mParserInotifyObj = nullptr;
-    }
-
-    if (mParserThreadPoolObj)
-    {
-        delete mParserThreadPoolObj;
-        mParserThreadPoolObj = nullptr;
-    }
+    delete mParserInotifyObj;
+    delete mParserThreadPoolObj.exchange(nullptr);
 }
 
 ParserMock *ParserMock::getInstance()
@@ -79,29 +62,28 @@ bool ParserMock::init()
     if(!isSourcePresent())
       return false;
 
+    mStopParser = false;
     mParserRequested = true;
 
     return true;
 }
 
+// Ends the session: once this returns nothing of it runs any more. Parsing
+// runs on another thread, and looks at mStopParser to let go of the session.
 bool ParserMock::deinit()
 {
-    mParserRequested = false;
+    mStopParser = true;
 
-    if (mParserThreadPoolObj)
     {
-        delete mParserThreadPoolObj;
-        mParserThreadPoolObj = nullptr;
-    }
+        std::lock_guard<std::mutex> lock(mSession);
 
-    if (mNmeaFp)
-    {
-        mStopParser = true;
-        fclose(mNmeaFp);
-        mNmeaFp = nullptr;
+        mParserRequested = false;
+        mParserInotifyObj->stopWatch();
+        delete mParserThreadPoolObj.exchange(nullptr);
+        mSeekOffset = 0;
+        Reset();
+        ResetData();
     }
-
-    mSeekOffset = 0;
 
     SetGpsStatus(NYX_GPS_STATUS_SESSION_END);
     return true;
@@ -168,12 +150,12 @@ int ParserMock::getMockLatency()
     if (!keyfile)
     {
         nyx_error("MSGID_NMEA_PARSER_MOCK", 0, "mock config file loading failed");
-        return false;
+        return DEFAULT_LATENCY;
     }
 
     latency = g_key_file_get_integer(keyfile, GPS_MOCK_INFO, "LATENCY", NULL);
 
-    if (!latency)
+    if (latency <= 0)
     {
         nyx_info("MSGID_NMEA_PARSER_MOCK", 0, "config file latency not available so default latency:%d\n", DEFAULT_LATENCY);
         latency = DEFAULT_LATENCY;
@@ -193,75 +175,70 @@ bool ParserMock::startParsing()
         return false;
     }
 
-    mNmeaFp = fopen(nmea_complete_path.c_str(), "r");
-    if (mNmeaFp == nullptr)
+    // Already stopped again, or the file is gone.
+    if (!mParserRequested || !isSourcePresent())
+        return false;
+
+    SetGpsStatus(NYX_GPS_STATUS_SESSION_BEGIN);
+
+    std::lock_guard<std::mutex> lock(mSession);
+
+    if (!mParserRequested)
+        return false;
+
+    createThreadPool();
+
+    // From before it is read, so that nothing written meanwhile is missed.
+    mParserInotifyObj->startWatch();
+
+    return playFile();
+}
+
+// Plays what was added to the file since the last time.
+bool ParserMock::playFile()
+{
+    FILE *fp = fopen(nmea_complete_path.c_str(), "re");
+    if (fp == nullptr)
     {
         nyx_error("MSGID_NMEA_PARSER_MOCK", 0, "Fun: %s, Line: %d Could not open file: %s \n", __FUNCTION__, __LINE__, nmea_complete_path.c_str());
         return false;
     }
 
-    createThreadPool();
-
-    SetGpsStatus(NYX_GPS_STATUS_SESSION_BEGIN);
-
-    if (mSeekOffset)
+    // Shorter than what was played: it was written anew.
+    struct stat info;
+    if (fstat(fileno(fp), &info) == 0 && info.st_size < mSeekOffset)
     {
-        (void)fseek(mNmeaFp, mSeekOffset, SEEK_SET);
+        mSeekOffset = 0;
+        Reset();
     }
 
-    char pBuff[1024];
-    while (mNmeaFp && feof(mNmeaFp) == 0)
+    if (fseeko(fp, mSeekOffset, SEEK_SET) != 0)
     {
-
-        if (mStopParser)
-        {
-            mStopParser = false;
-            fclose(mNmeaFp);
-            mNmeaFp = nullptr;
-            return true;
-        }
-
-        memset(&pBuff, 0, sizeof(pBuff));
-        size_t nBytesRead = fread(pBuff, 1, 512, mNmeaFp);
-        CNMEAParserData::ERROR_E nErr;
-        if ((nErr = CNMEAParser::ProcessNMEABuffer(pBuff, nBytesRead)) != CNMEAParserData::ERROR_OK)
-        {
-            nyx_error("MSGID_NMEA_PARSER_MOCK", 0, "Fun: %s, Line: %d error: %d \n", __FUNCTION__, __LINE__, nErr);
-            return false;
-        }
-        mSeekOffset += nBytesRead;
+        fclose(fp);
+        return false;
     }
 
-    if (mNmeaFp)
+    char pBuff[512];
+    size_t nBytesRead = sizeof(pBuff);
+    while (!mStopParser && nBytesRead == sizeof(pBuff))
     {
-        fclose(mNmeaFp);
-        mNmeaFp = nullptr;
+        nBytesRead = fread(pBuff, 1, sizeof(pBuff), fp);
+        CNMEAParser::ProcessNMEABuffer(pBuff, nBytesRead);
+        mSeekOffset += static_cast<off_t>(nBytesRead);
     }
 
-    if (mParserInotifyObj)
-        mParserInotifyObj->startWatch();
-
-    return false;
+    fclose(fp);
+    return true;
 }
 
+// deinit(), which comes first, has already done all there is to do.
 bool ParserMock::stopParsing()
 {
-
-    if (mParserInotifyObj)
-        mParserInotifyObj->stopWatch();
-
     return true;
 }
 
 void ParserMock::parserWatchCb(const char *ident)
 {
-    if (!ident)
-        return;
-
-    if ((strlen(ident) != nmea_file_name.size()) || strncmp(ident, nmea_file_name.c_str(), nmea_file_name.size()) != 0)
-        return;
-
-    if (mParserInotifyObj)
-        mParserInotifyObj->stopWatch();
-    startParsing();
+    if (ident && nmea_file_name == ident)
+        startParsing();
 }

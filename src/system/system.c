@@ -66,10 +66,11 @@ nyx_error_t nyx_module_open(nyx_instance_t i, nyx_device_t **d)
 
 	if (nyxDev)
 	{
-		return NYX_ERROR_NONE;
+		/* Not "no error": there would be no device to go with it. */
+		return NYX_ERROR_TOO_MANY_OPENS;
 	}
 
-	nyxDev = (nyx_device_t *)calloc(sizeof(nyx_device_t), 1);
+	nyxDev = (nyx_device_t *)calloc(1, sizeof(nyx_device_t));
 
 	if (NULL == nyxDev)
 	{
@@ -120,6 +121,7 @@ nyx_error_t nyx_module_open(nyx_instance_t i, nyx_device_t **d)
 nyx_error_t nyx_module_close(nyx_device_t *d)
 {
 	rtc_close();
+	alarm_fired_callback = NULL;
 	if (nyxDev)
 	{
 		free(nyxDev);
@@ -354,6 +356,7 @@ static int read_wakeup_count(char *buf, size_t len, unsigned int wait_ms)
 	pthread_condattr_t cattr;
 	pthread_t tid;
 	struct timespec deadline;
+	bool done;
 	int ret;
 
 	pthread_mutex_init(&r.lock, NULL);
@@ -391,9 +394,10 @@ static int read_wakeup_count(char *buf, size_t len, unsigned int wait_ms)
 		}
 	}
 
+	done = r.done;
 	pthread_mutex_unlock(&r.lock);
 
-	if (!r.done)
+	if (!done)
 	{
 		pthread_cancel(tid);
 	}

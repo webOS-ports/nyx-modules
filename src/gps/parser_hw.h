@@ -25,6 +25,7 @@
 #ifndef _PARSER_HW_H_
 #define _PARSER_HW_H_
 
+#include <atomic>
 #include <nmeaparser/NMEAParser.h>
 
 class GPSDevice;
@@ -47,7 +48,8 @@ private:
     GPSDevice *mGPSDeviceObj;
     bool createThreadPool();
     bool mParserRequested;
-    ParserThreadPool *mParserThreadPoolObj;
+    // Set on the parser's thread and read from the main loop.
+    std::atomic<ParserThreadPool *> mParserThreadPoolObj;
 };
 
 #endif // end _PARSER_HW_H_

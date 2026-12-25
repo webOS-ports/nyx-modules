@@ -77,7 +77,7 @@ nyx_device_callback_function_t state_change_callback = NULL;
 //*****************************************************************************
 
 // Pull in the unit under test
-#include "../device/charger.c"
+#include "../charger.c"
 
 //*****************************************************************************
 //*****************************************************************************
@@ -85,8 +85,9 @@ nyx_device_callback_function_t state_change_callback = NULL;
 // mock out calls to nyx-modules: utils.c
 char *find_power_supply_sysfs_path(const char *device_type)
 {
-	// return whatever they asked for: Battery, USB, Mains, Touch, or Wireless (from _detect_charger_sysfs_paths() in device/charger.c)
-	return (char *) device_type;
+	// return whatever they asked for: Battery, USB, Mains, Touch, or Wireless (from _detect_charger_sysfs_paths() in charger.c)
+	// the module frees what it is given
+	return g_strdup(device_type);
 }
 
 // TODO: Called by _battery_read_status(), which checks for -1 (but doesn't care about ret_string)
@@ -95,7 +96,7 @@ int FileGetString(const char *path, char *ret_string, size_t maxlen)
 	return 0;
 }
 
-// define paths used in _detect_charger_sysfs_paths() in device/charger.c
+// define paths used in _detect_charger_sysfs_paths() in charger.c
 static char *test_battery_sysfs_path = "Battery/online";
 static char *test_charger_usb_sysfs_path = "USB/online";
 static char *test_charger_ac_sysfs_path = "Mains/online";
@@ -163,7 +164,7 @@ struct udev_monitor
 // Mock the udev calls
 
 // udev_monitor_receive_device() is called by _handle_power_supply_event()
-// which is a callback passed to g_io_add_watch() in _charger_init()...
+// which is a callback passed to g_io_add_watch() in core_charger_init()...
 struct udev_device testUdevDevice;
 struct udev_device *testUdevDevice_retval = &testUdevDevice;
 struct udev_device *udev_monitor_receive_device(struct udev_monitor
@@ -224,7 +225,28 @@ int udev_monitor_filter_remove(struct udev_monitor *udev_monitor)
 	return 0;
 }
 
-void udev_unref(struct udev *udev)
+struct udev_monitor *udev_monitor_unref(struct udev_monitor *udev_monitor)
+{
+	return NULL;
+}
+
+/* The events the tests make carry nothing but themselves. */
+struct udev_device *udev_device_unref(struct udev_device *udev_device)
+{
+	return NULL;
+}
+
+const char *udev_device_get_action(struct udev_device *udev_device)
+{
+	return "change";
+}
+
+const char *udev_device_get_sysname(struct udev_device *udev_device)
+{
+	return "supply";
+}
+
+struct udev *udev_unref(struct udev *udev)
 {
 	// is this a request for our valid "test" udev?
 	if (&testUdevStruct == udev)
@@ -234,7 +256,7 @@ void udev_unref(struct udev *udev)
 	}
 
 	nyx_debug("In udev_unref: testUdevRefcount = %d", testUdevRefcount);
-	return;
+	return NULL;
 }
 
 //*****************************************************************************
@@ -345,13 +367,13 @@ static void resetTestChargerStatus(nyx_charger_status_t *chargerStatus)
 }
 
 //
-// Tests for the _charger_init API method
-// nyx_error_t _charger_init(void)
+// Tests for the core_charger_init API method
+// nyx_error_t core_charger_init(void)
 //
 static void
 test__charger_init(/*api_test_fixture *fixture, gconstpointer unused*/)
 {
-	// NOTE: We always call _charger_deinit() after calling _charger_init() to prevent leaks
+	// NOTE: We always call core_charger_deinit() after calling core_charger_init() to prevent leaks
 
 	// Initial setup of good return values
 	testUdevStruct_retval = &testUdevStruct;
@@ -365,8 +387,8 @@ test__charger_init(/*api_test_fixture *fixture, gconstpointer unused*/)
 	// setup BAD return value for udev_new and force expected event
 	nyx_debug("\nIn test__charger_init: setup BAD return value for udev_new");
 	testUdevStruct_retval = NULL;
-	g_assert_false(NYX_ERROR_NONE == _charger_init());
-	g_assert_true(NYX_ERROR_NONE == _charger_deinit());
+	g_assert_false(NYX_ERROR_NONE == core_charger_init());
+	g_assert_true(NYX_ERROR_NONE == core_charger_deinit());
 	// make sure we didn't leak any GIOChannel or udev references
 	g_assert_true(0 == testGIOChannelRefcount);
 	g_assert_true(0 == testUdevRefcount);
@@ -378,8 +400,8 @@ test__charger_init(/*api_test_fixture *fixture, gconstpointer unused*/)
 	// setup BAD return value for udev_monitor_new_from_netlink and force expected event
 	nyx_debug("\nIn test__charger_init: setup BAD return value for udev_monitor_new_from_netlink");
 	testUdevMonitorStruct_retval = NULL;
-	g_assert_false(NYX_ERROR_NONE == _charger_init());
-	g_assert_true(NYX_ERROR_NONE == _charger_deinit());
+	g_assert_false(NYX_ERROR_NONE == core_charger_init());
+	g_assert_true(NYX_ERROR_NONE == core_charger_deinit());
 	// make sure we didn't leak any GIOChannel or udev references
 	g_assert_true(0 == testGIOChannelRefcount);
 	g_assert_true(0 == testUdevRefcount);
@@ -391,8 +413,8 @@ test__charger_init(/*api_test_fixture *fixture, gconstpointer unused*/)
 	// setup BAD return value for udev_monitor_filter_add_match_subsystem_devtype and force expected event
 	nyx_debug("\nIn test__charger_init: setup BAD return value for udev_monitor_filter_add_match_subsystem_devtype");
 	testUdevMonitorFilterAddMatchResult_retval = -1;
-	g_assert_false(NYX_ERROR_NONE == _charger_init());
-	g_assert_true(NYX_ERROR_NONE == _charger_deinit());
+	g_assert_false(NYX_ERROR_NONE == core_charger_init());
+	g_assert_true(NYX_ERROR_NONE == core_charger_deinit());
 	// make sure we didn't leak any GIOChannel or udev references
 	g_assert_true(0 == testGIOChannelRefcount);
 	g_assert_true(0 == testUdevRefcount);
@@ -404,8 +426,8 @@ test__charger_init(/*api_test_fixture *fixture, gconstpointer unused*/)
 	// setup BAD return value for udev_monitor_enable_receiving and force expected event
 	nyx_debug("\nIn test__charger_init: setup BAD return value for udev_monitor_enable_receiving");
 	testUdevMonitorEnableReceiving_retval = -1;
-	g_assert_false(NYX_ERROR_NONE == _charger_init());
-	g_assert_true(NYX_ERROR_NONE == _charger_deinit());
+	g_assert_false(NYX_ERROR_NONE == core_charger_init());
+	g_assert_true(NYX_ERROR_NONE == core_charger_deinit());
 	// make sure we didn't leak any GIOChannel or udev references
 	g_assert_true(0 == testGIOChannelRefcount);
 	g_assert_true(0 == testUdevRefcount);
@@ -417,8 +439,8 @@ test__charger_init(/*api_test_fixture *fixture, gconstpointer unused*/)
 	// setup BAD return value for udev_monitor_get_fd and force expected event
 	nyx_debug("\nIn test__charger_init: setup BAD return value for udev_monitor_get_fd");
 	testUdevMonitorGetFd_retval = -1;
-	g_assert_false(NYX_ERROR_NONE == _charger_init());
-	g_assert_true(NYX_ERROR_NONE == _charger_deinit());
+	g_assert_false(NYX_ERROR_NONE == core_charger_init());
+	g_assert_true(NYX_ERROR_NONE == core_charger_deinit());
 	// make sure we didn't leak any GIOChannel or udev references
 	g_assert_true(0 == testGIOChannelRefcount);
 	g_assert_true(0 == testUdevRefcount);
@@ -430,8 +452,8 @@ test__charger_init(/*api_test_fixture *fixture, gconstpointer unused*/)
 	// setup BAD return value for g_io_channel_unix_new and force expected event
 	nyx_debug("\nIn test__charger_init: setup BAD return value for g_io_channel_unix_new");
 	testGIOChannel_retval = NULL;
-	g_assert_false(NYX_ERROR_NONE == _charger_init());
-	g_assert_true(NYX_ERROR_NONE == _charger_deinit());
+	g_assert_false(NYX_ERROR_NONE == core_charger_init());
+	g_assert_true(NYX_ERROR_NONE == core_charger_deinit());
 	// make sure we didn't leak any GIOChannel or udev references
 	g_assert_true(0 == testGIOChannelRefcount);
 	g_assert_true(0 == testUdevRefcount);
@@ -443,8 +465,8 @@ test__charger_init(/*api_test_fixture *fixture, gconstpointer unused*/)
 	// setup BAD return value for g_io_add_watch and force expected event
 	nyx_debug("\nIn test__charger_init: setup BAD return value for g_io_add_watch");
 	testEventSourceId_retVal = testEventSourceIdBad;
-	g_assert_false(NYX_ERROR_NONE == _charger_init());
-	g_assert_true(NYX_ERROR_NONE == _charger_deinit());
+	g_assert_false(NYX_ERROR_NONE == core_charger_init());
+	g_assert_true(NYX_ERROR_NONE == core_charger_deinit());
 	// make sure we didn't leak any GIOChannel or udev references
 	g_assert_true(0 == testGIOChannelRefcount);
 	g_assert_true(0 == testUdevRefcount);
@@ -452,8 +474,8 @@ test__charger_init(/*api_test_fixture *fixture, gconstpointer unused*/)
 	// setup GOOD return value for g_io_add_watch and force expected event
 	nyx_debug("\nIn test__charger_init: setup GOOD return value for g_io_add_watch");
 	testEventSourceId_retVal = testEventSourceIdGood;
-	g_assert_true(NYX_ERROR_NONE == _charger_init());
-	g_assert_true(NYX_ERROR_NONE == _charger_deinit());
+	g_assert_true(NYX_ERROR_NONE == core_charger_init());
+	g_assert_true(NYX_ERROR_NONE == core_charger_deinit());
 	// make sure we didn't leak any GIOChannel or udev references
 	g_assert_true(0 == testGIOChannelRefcount);
 	g_assert_true(0 == testUdevRefcount);
@@ -461,8 +483,8 @@ test__charger_init(/*api_test_fixture *fixture, gconstpointer unused*/)
 }
 
 //
-// Tests for the _charger_read_status API method
-// nyx_error_t _charger_read_status(nyx_charger_status_t *status)
+// Tests for the core_charger_read_status API method
+// nyx_error_t core_charger_read_status(nyx_charger_status_t *status)
 //
 static void
 test__charger_read_status(/*api_test_fixture *fixture, gconstpointer unused*/)
@@ -471,7 +493,7 @@ test__charger_read_status(/*api_test_fixture *fixture, gconstpointer unused*/)
 	resetTestChargerStatus(&testChargerStatus);
 
 	// Check for no error
-	g_assert_true(NYX_ERROR_NONE == _charger_read_status(&testChargerStatus));
+	g_assert_true(NYX_ERROR_NONE == core_charger_read_status(&testChargerStatus));
 
 	// For now, check to make sure values returned are different from our initialized test values
 	g_assert_true(testChargerStatus.charger_max_current !=
@@ -492,7 +514,7 @@ test__charger_read_status(/*api_test_fixture *fixture, gconstpointer unused*/)
 	resetTestChargerStatus(&testChargerStatus);
 	// force is_charging status to false; make sure it returns true
 	testChargerStatus.is_charging = false;
-	g_assert_true(NYX_ERROR_NONE == _charger_read_status(&testChargerStatus));
+	g_assert_true(NYX_ERROR_NONE == core_charger_read_status(&testChargerStatus));
 	g_assert_true(true == testChargerStatus.is_charging);
 
 	// Check to see if is_charging returns true when we claim to be connected to AC
@@ -504,7 +526,7 @@ test__charger_read_status(/*api_test_fixture *fixture, gconstpointer unused*/)
 	resetTestChargerStatus(&testChargerStatus);
 	// force is_charging status to false; make sure it returns true
 	testChargerStatus.is_charging = false;
-	g_assert_true(NYX_ERROR_NONE == _charger_read_status(&testChargerStatus));
+	g_assert_true(NYX_ERROR_NONE == core_charger_read_status(&testChargerStatus));
 	g_assert_true(true == testChargerStatus.is_charging);
 
 	// Check to see if is_charging returns false when we claim to NOT be connected to AC or USB
@@ -516,15 +538,15 @@ test__charger_read_status(/*api_test_fixture *fixture, gconstpointer unused*/)
 	// force is_charging status to true; make sure it returns false
 	resetTestChargerStatus(&testChargerStatus);
 	testChargerStatus.is_charging = 1;
-	g_assert_true(NYX_ERROR_NONE == _charger_read_status(&testChargerStatus));
+	g_assert_true(NYX_ERROR_NONE == core_charger_read_status(&testChargerStatus));
 	g_assert_true(0 == testChargerStatus.is_charging);
 
 	// NOTE: We don't bother passing NULL for status since status is checked in charger_read_status() in chargerlib.c
 }
 
 //
-// Tests for the _charger_enable_charging API method
-// nyx_error_t _charger_enable_charging(nyx_charger_status_t *status)
+// Tests for the core_charger_enable_charging API method
+// nyx_error_t core_charger_enable_charging(nyx_charger_status_t *status)
 //
 static void
 test__charger_enable_charging(/*api_test_fixture *fixture, gconstpointer unused*/)
@@ -533,7 +555,7 @@ test__charger_enable_charging(/*api_test_fixture *fixture, gconstpointer unused*
 	resetTestChargerStatus(&testChargerStatus);
 
 	// Check for no error
-	g_assert_true(NYX_ERROR_NONE == _charger_enable_charging(&testChargerStatus));
+	g_assert_true(NYX_ERROR_NONE == core_charger_enable_charging(&testChargerStatus));
 
 	// TODO: Check returned values (what should they be? should we fiddle with mocked functions to get different results?)
 	// How much should we assume to know about the actual implementation to mock the various functions?
@@ -551,8 +573,8 @@ test__charger_enable_charging(/*api_test_fixture *fixture, gconstpointer unused*
 }
 
 //
-// Tests for the _charger_disable_charging API method
-// nyx_error_t _charger_disable_charging(nyx_charger_status_t *status)
+// Tests for the core_charger_disable_charging API method
+// nyx_error_t core_charger_disable_charging(nyx_charger_status_t *status)
 //
 static void
 test__charger_disable_charging(/*api_test_fixture *fixture, gconstpointer unused*/)
@@ -561,7 +583,7 @@ test__charger_disable_charging(/*api_test_fixture *fixture, gconstpointer unused
 	resetTestChargerStatus(&testChargerStatus);
 
 	// Check for no error
-	g_assert_true(NYX_ERROR_NONE == _charger_disable_charging(&testChargerStatus));
+	g_assert_true(NYX_ERROR_NONE == core_charger_disable_charging(&testChargerStatus));
 
 	// TODO: Check returned values (what should they be? should we fiddle with mocked functions to get different results?)
 	// How much should we assume to know about the actual implementation to mock the various functions?
@@ -579,8 +601,8 @@ test__charger_disable_charging(/*api_test_fixture *fixture, gconstpointer unused
 }
 
 //
-// Tests for the _charger_query_charger_event API method
-// nyx_error_t _charger_query_charger_event(nyx_charger_event_t *event)
+// Tests for the core_charger_query_charger_event API method
+// nyx_error_t core_charger_query_charger_event(nyx_charger_event_t *event)
 //
 static void
 test__charger_query_charger_event(/*api_test_fixture *fixture, gconstpointer unused*/)
@@ -590,7 +612,7 @@ test__charger_query_charger_event(/*api_test_fixture *fixture, gconstpointer unu
 	current_event = NYX_CHARGER_CONNECTED;
 
 	// Call function; check for no error and test returned value
-	g_assert_true(NYX_ERROR_NONE == _charger_query_charger_event(&returnedEvent));
+	g_assert_true(NYX_ERROR_NONE == core_charger_query_charger_event(&returnedEvent));
 	g_assert_true(returnedEvent == NYX_CHARGER_CONNECTED);
 
 	// setup return value and force expected event
@@ -598,7 +620,7 @@ test__charger_query_charger_event(/*api_test_fixture *fixture, gconstpointer unu
 	current_event = NYX_CHARGE_COMPLETE;
 
 	// Call function; check for no error and test returned value
-	g_assert_true(NYX_ERROR_NONE == _charger_query_charger_event(&returnedEvent));
+	g_assert_true(NYX_ERROR_NONE == core_charger_query_charger_event(&returnedEvent));
 	g_assert_true(returnedEvent == NYX_CHARGE_COMPLETE);
 
 	// NOTE: We don't bother passing NULL for status since status is checked in charger_query_charger_event() in chargerlib.c
@@ -610,14 +632,14 @@ int main(int argc, char **argv)
 {
 	g_test_init(&argc, &argv, NULL);
 
-	g_test_add_func("/charger/device/_charger_init", test__charger_init);
-	g_test_add_func("/charger/device/_charger_read_status",
+	g_test_add_func("/charger/device/core_charger_init", test__charger_init);
+	g_test_add_func("/charger/device/core_charger_read_status",
 	                test__charger_read_status);
-	g_test_add_func("/charger/device/_charger_enable_charging",
+	g_test_add_func("/charger/device/core_charger_enable_charging",
 	                test__charger_enable_charging);
-	g_test_add_func("/charger/device/_charger_disable_charging",
+	g_test_add_func("/charger/device/core_charger_disable_charging",
 	                test__charger_disable_charging);
-	g_test_add_func("/charger/device/_charger_query_charger_event",
+	g_test_add_func("/charger/device/core_charger_query_charger_event",
 	                test__charger_query_charger_event);
 
 	// TODO: Add test for _handle_power_supply_event() callback function?

@@ -81,9 +81,11 @@ nyx_gps_geofence_callbacks_t    *nyx_gps_geofence_cbs = NULL;
 
 static const GpsInterface               *pGpsInterface = NULL;
 
+/* Between start() and stop(): the receiver is being read. */
+static bool                             gps_started = false;
+
 // Lazy instantiation of data structure for callbacks
 nyx_gps_location_t          *nyx_gps_location = NULL;
-nyx_gps_status_t            *nyx_gps_status = NULL;
 nyx_gps_sv_status_t         *nyx_gps_sv_status = NULL;
 
 char                        *nmea_sentence = NULL;
@@ -119,16 +121,16 @@ void gps_status_cb(GpsStatus* status)
     if (nyx_gps_cbs == NULL || nyx_gps_cbs->status_cb == NULL)
         return;
 
-    if (nyx_gps_status == NULL)
-        nyx_gps_status = (nyx_gps_status_t *)malloc(sizeof(nyx_gps_status_t));
+    if (status == NULL)
+        return;
 
-    if (nyx_gps_status && status) {
-        memset(nyx_gps_status, 0, sizeof(nyx_gps_status_t));
-        nyx_gps_status->size = sizeof(nyx_gps_status_t);
-        nyx_gps_status->status = (nyx_gps_status_value_t)status->status;
-    }
+    /* Not a shared one: starting and stopping are reported by different threads. */
+    nyx_gps_status_t gps_status;
+    memset(&gps_status, 0, sizeof(gps_status));
+    gps_status.size = sizeof(gps_status);
+    gps_status.status = (nyx_gps_status_value_t)status->status;
 
-    (* (nyx_gps_cbs->status_cb))(nyx_gps_status, nyx_gps_cbs->user_data);
+    (* (nyx_gps_cbs->status_cb))(&gps_status, nyx_gps_cbs->user_data);
 }
 
 void gps_sv_status_cb(GpsSvStatus* sv_info)
@@ -199,7 +201,7 @@ void gps_set_capabilities_cb(uint32_t capabilities)
     (* (nyx_gps_cbs->set_capabilities_cb))(capabilities, nyx_gps_cbs->user_data);
 }
 
-void gps_acquire_wakelock_cb()
+void gps_acquire_wakelock_cb(void)
 {
     if (nyx_gps_cbs == NULL || nyx_gps_cbs->acquire_wakelock_cb == NULL)
         return;
@@ -207,7 +209,7 @@ void gps_acquire_wakelock_cb()
     (* (nyx_gps_cbs->acquire_wakelock_cb))(nyx_gps_cbs->user_data);
 }
 
-void gps_release_wakelock_cb()
+void gps_release_wakelock_cb(void)
 {
     if (nyx_gps_cbs == NULL || nyx_gps_cbs->release_wakelock_cb == NULL)
         return;
@@ -215,7 +217,7 @@ void gps_release_wakelock_cb()
     (* (nyx_gps_cbs->release_wakelock_cb))(nyx_gps_cbs->user_data);
 }
 
-void gps_request_utc_time_cb()
+void gps_request_utc_time_cb(void)
 {
     if (nyx_gps_cbs == NULL || nyx_gps_cbs->request_utc_time_cb == NULL)
         return;
@@ -353,14 +355,30 @@ nyx_error_t nyx_module_close(nyx_device_t *device)
    if (device == NULL || device != nyx_dev)
         return NYX_ERROR_INVALID_VALUE;
 
+    /*
+     * A client may close without stopping. The receiver is read from the main
+     * loop and its sentences are handed on by a thread, so both have to have
+     * ended before what they use goes: the buffers below, the client's
+     * callbacks, and, once nyx-lib unloads the module, the code itself.
+     */
+    if (pGpsInterface) {
+        if (gps_started)
+            pGpsInterface->stop();
+
+        pGpsInterface->cleanup();
+    }
+
+    gps_started = false;
+    nyx_gps_cbs = NULL;
+    nyx_gps_xtra_cbs = NULL;
+    nyx_agps_cbs = NULL;
+    nyx_gps_ni_cbs = NULL;
+    nyx_agps_ril_cbs = NULL;
+    nyx_gps_geofence_cbs = NULL;
+
     if (nyx_gps_location != NULL) {
         free(nyx_gps_location);
         nyx_gps_location = NULL;
-    }
-
-    if (nyx_gps_status != NULL) {
-        free(nyx_gps_status);
-        nyx_gps_status = NULL;
     }
 
     if (nyx_gps_sv_status != NULL) {
@@ -530,6 +548,8 @@ nyx_error_t start(nyx_device_handle_t handle)
     if (!pGpsInterface || pGpsInterface->start() != 0)
         return NYX_ERROR_DEVICE_UNAVAILABLE;
 
+    gps_started = true;
+
     return NYX_ERROR_NONE;
 }
 
@@ -543,6 +563,8 @@ nyx_error_t stop(nyx_device_handle_t handle)
 
     if (!pGpsInterface || pGpsInterface->stop() != 0)
         return NYX_ERROR_DEVICE_UNAVAILABLE;
+
+    gps_started = false;
 
     return NYX_ERROR_NONE;
 }

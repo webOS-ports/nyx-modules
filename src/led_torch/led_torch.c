@@ -149,6 +149,9 @@ static gchar *torch_max_brightness_path = NULL;
 static gchar *torch_switch_path = NULL;
 static int torch_max_brightness = 255;
 
+/* TORCH_BACKEND_SYSFS: lit, or tried to be, from here and not yet switched off. */
+static bool torch_lit = false;
+
 /* TORCH_BACKEND_SWITCH_FILE: the file, and what was last written to it. */
 static gchar *torch_switch_file = NULL;
 static int switch_file_brightness = 0;
@@ -526,6 +529,39 @@ static gchar *derive_switch_path(const gchar *torch_dir)
 	return path;
 }
 
+static bool sysfs_set(int brightness)
+{
+	/* Round rather than truncate, so 1% is not silently the same as off. */
+	int value = (brightness * torch_max_brightness + 50) / 100;
+
+	if (brightness == 0)
+	{
+		/* Cut the output before disarming, never the other way round. */
+		if (torch_switch_path && !file_write_int(torch_switch_path, 0))
+		{
+			return false;
+		}
+
+		if (!file_write_int(torch_brightness_path, 0))
+		{
+			return false;
+		}
+
+		torch_lit = false;
+		return true;
+	}
+
+	if (value == 0)
+	{
+		value = 1;
+	}
+
+	torch_lit = true;
+
+	return file_write_int(torch_brightness_path, value) &&
+	       (!torch_switch_path || file_write_int(torch_switch_path, 1));
+}
+
 nyx_error_t nyx_module_open(nyx_instance_t i, nyx_device_t **d)
 {
 	nyx_device_t *dev;
@@ -698,6 +734,13 @@ nyx_error_t nyx_module_close(nyx_device_t *d)
 		switch_file_brightness = 0;
 	}
 
+	/* A light that something else turned on is not ours to switch off. */
+	if (backend == TORCH_BACKEND_SYSFS && torch_lit)
+	{
+		sysfs_set(0);
+	}
+
+	torch_lit = false;
 	backend = TORCH_BACKEND_NONE;
 
 	g_free(torch_brightness_path);
@@ -713,8 +756,6 @@ nyx_error_t nyx_module_close(nyx_device_t *d)
 
 nyx_error_t led_set_brightness(nyx_device_handle_t handle, int32_t brightness)
 {
-	int value;
-
 	if (NULL == handle)
 	{
 		return NYX_ERROR_INVALID_HANDLE;
@@ -742,41 +783,7 @@ nyx_error_t led_set_brightness(nyx_device_handle_t handle, int32_t brightness)
 		return NYX_ERROR_NONE;
 	}
 
-	/* Round rather than truncate, so 1% is not silently the same as off. */
-	value = (brightness * torch_max_brightness + 50) / 100;
-
-	if (brightness > 0 && value == 0)
-	{
-		value = 1;
-	}
-
-	if (brightness == 0)
-	{
-		/* Cut the output before disarming, never the other way round. */
-		if (torch_switch_path && !file_write_int(torch_switch_path, 0))
-		{
-			return NYX_ERROR_INVALID_OPERATION;
-		}
-
-		if (!file_write_int(torch_brightness_path, 0))
-		{
-			return NYX_ERROR_INVALID_OPERATION;
-		}
-
-		return NYX_ERROR_NONE;
-	}
-
-	if (!file_write_int(torch_brightness_path, value))
-	{
-		return NYX_ERROR_INVALID_OPERATION;
-	}
-
-	if (torch_switch_path && !file_write_int(torch_switch_path, 1))
-	{
-		return NYX_ERROR_INVALID_OPERATION;
-	}
-
-	return NYX_ERROR_NONE;
+	return sysfs_set(brightness) ? NYX_ERROR_NONE : NYX_ERROR_INVALID_OPERATION;
 }
 
 nyx_error_t led_get_brightness(nyx_device_handle_t handle,

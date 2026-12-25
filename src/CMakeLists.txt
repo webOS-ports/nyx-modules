@@ -143,6 +143,10 @@ if(NYXMOD_OW_LEDTORCH)
 endif()
 add_subdirectory(led_test)
 
+# Open, use, close and open again, for every module built here. They run on the
+# build host as well: see run-host-tests.sh there.
+add_subdirectory(lifecycle_tests)
+
 # Drives NYX_DEVICE_SYSTEM's RTC and alarm calls on a device; the host-side
 # counterparts live in system/tests.
 add_subdirectory(system_test)

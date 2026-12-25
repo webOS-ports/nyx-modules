@@ -52,6 +52,9 @@
 
 static int32_t rtc_fd = -1;
 
+/* The alarm last set, so that setting it again does nothing. */
+static time_t rtc_curr_expiry = 0;
+
 #define STD_ASCTIME_BUF_SIZE    26
 
 #if DEV_RTC_IMPLEMENTED
@@ -155,6 +158,7 @@ rtc_open(void)
 #if DEV_RTC_IMPLEMENTED
 
 static GIOChannel *rtc_channel = NULL;
+static guint rtc_watch = 0;
 
 /*
  * Consecutive failed reads of the RTC descriptor. A read that fails does not
@@ -184,6 +188,7 @@ rtc_event(GIOChannel *source, GIOCondition condition, gpointer ctx)
 		g_warning("rtc descriptor lost (condition 0x%x), dropping the alarm watch",
 		          condition);
 		rtc_channel = NULL;
+		rtc_watch = 0;
 		return G_SOURCE_REMOVE;
 	}
 
@@ -203,10 +208,25 @@ rtc_event(GIOChannel *source, GIOCondition condition, gpointer ctx)
 		          rtc_read_errors);
 		rtc_read_errors = 0;
 		rtc_channel = NULL;
+		rtc_watch = 0;
 		return G_SOURCE_REMOVE;
 	}
 
 	return TRUE;
+}
+
+/* Take the watch out of the main loop. The descriptor is rtc_close()'s. */
+static void
+rtc_drop_watch(void)
+{
+	if (rtc_watch)
+	{
+		g_source_remove(rtc_watch);
+		rtc_watch = 0;
+	}
+
+	rtc_channel = NULL;
+	rtc_read_errors = 0;
 }
 #endif
 
@@ -230,8 +250,9 @@ rtc_add_watch(RtcAlarmFunc func)
 	if (rtc_channel == NULL)
 	{
 		rtc_channel = g_io_channel_unix_new(rtc_fd);
-		g_io_add_watch(rtc_channel, G_IO_IN | G_IO_HUP | G_IO_ERR | G_IO_NVAL,
-		               rtc_event, func);
+		rtc_watch = g_io_add_watch(rtc_channel,
+		                           G_IO_IN | G_IO_HUP | G_IO_ERR | G_IO_NVAL,
+		                           rtc_event, func);
 		g_io_channel_unref(rtc_channel);
 	}
 
@@ -248,12 +269,9 @@ rtc_clear_watch(void)
 
 	wakeup_alarm_set_callback(NULL);
 
-	if (rtc_channel)
-	{
-		g_io_channel_shutdown(rtc_channel, true, NULL);
-		rtc_channel = NULL;
-		rtc_close();
-	}
+	/* Only the watch: the alarm just set without a callback still has to wake
+	 * the device, and closing the wakeup timer would disarm it. */
+	rtc_drop_watch();
 
 	return true;
 #else
@@ -267,6 +285,12 @@ rtc_clear_watch(void)
 void
 rtc_close(void)
 {
+#if DEV_RTC_IMPLEMENTED
+	/* Before the descriptor goes, whose number may be reused at once. */
+	rtc_drop_watch();
+#endif
+	rtc_curr_expiry = 0;
+
 	if (rtc_fd >= 0)
 	{
 		close(rtc_fd);
@@ -364,15 +388,13 @@ rtc_set_alarm_time(time_t expiry)
 	time_t now = 0;
 	struct tm tm_time;
 	struct rtc_wkalrm alarm;
-	static time_t curr_expiry = 0;
-
-	if (expiry == curr_expiry)
+	if (expiry == rtc_curr_expiry)
 	{
 		return true;
 	}
 	else
 	{
-		curr_expiry = expiry;
+		rtc_curr_expiry = expiry;
 	}
 
 	rtc_time(&now);
@@ -394,7 +416,15 @@ rtc_set_alarm_time(time_t expiry)
 
 	gmtime_r(&expiry, &tm_time);
 	tm_to_rtc_wkalrm(&tm_time, &alarm);
-	return rtc_set_alarm(&alarm);
+
+	if (!rtc_set_alarm(&alarm))
+	{
+		/* Not set, so asking for the same time again has to try again. */
+		rtc_curr_expiry = 0;
+		return false;
+	}
+
+	return true;
 }
 
 /**
@@ -499,6 +529,9 @@ rtc_clear_alarm(void)
 	int32_t ret;
 	struct rtc_wkalrm alarm;
 
+	rtc_curr_expiry = 0;
+	/* First, so that it is gone whatever the RTC makes of what follows. */
+	wakeup_alarm_clear();
 	rtc_read_alarm(&alarm);
 
 	if (alarm.enabled)
@@ -535,8 +568,6 @@ rtc_clear_alarm(void)
 			}
 		}
 	}
-
-	wakeup_alarm_clear();
 
 	return true;
 error:

@@ -23,6 +23,7 @@
 #ifndef PARSER_THREAD_POOL_H
 #define PARSER_THREAD_POOL_H
 
+#include <atomic>
 #include <vector>
 #include <queue>
 #include <memory>
@@ -32,13 +33,14 @@
 #include <future>
 #include <functional>
 #include <stdexcept>
+#include <type_traits>
 
 #include <nyx/module/nyx_log.h>
 
 class ParserThreadPool {
 
 private:
-    bool terminate;
+    std::atomic<bool> terminate;
     std::vector< std::thread > workers;
     std::condition_variable condition;
     std::mutex queue_mutex;
@@ -49,7 +51,7 @@ public:
     ParserThreadPool(size_t threads, unsigned int sleepTime = 0);
     template<class F, class... Args>
     auto enqueue(F&& f, Args&&... args)
-        -> std::future<typename std::result_of<F(Args...)>::type>;
+        -> std::future<std::invoke_result_t<F, Args...>>;
     ~ParserThreadPool();
 
 };
@@ -76,8 +78,10 @@ inline ParserThreadPool::ParserThreadPool(size_t threads, unsigned int sleepTime
                             return;
                         task = std::move(this->parser_tasks.front());
                         this->parser_tasks.pop();
+                        // Lets go of the lock, and ends early when it is stopped.
                         if (sleepFor)
-                            std::this_thread::sleep_for (std::chrono::seconds(sleepFor));
+                            this->condition.wait_for(lock, std::chrono::seconds(sleepFor),
+                                [this]{ return this->terminate.load(); });
                     }
 
                     if (this->terminate == false)
@@ -90,9 +94,9 @@ inline ParserThreadPool::ParserThreadPool(size_t threads, unsigned int sleepTime
 
 template<class F, class... Args>
 auto ParserThreadPool::enqueue(F&& f, Args&&... args)
-    -> std::future<typename std::result_of<F(Args...)>::type>
+    -> std::future<std::invoke_result_t<F, Args...>>
 {
-    using return_type = typename std::result_of<F(Args...)>::type;
+    using return_type = std::invoke_result_t<F, Args...>;
 
     auto task = std::make_shared< std::packaged_task<return_type()> >(
             std::bind(std::forward<F>(f), std::forward<Args>(args)...)

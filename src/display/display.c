@@ -43,8 +43,8 @@ nyx_error_t nyx_module_open(nyx_instance_t i, nyx_device_t **d)
 		return NYX_ERROR_INVALID_VALUE;
 	}
 
-	nyx_display_device_t *device = (nyx_display_device_t *)calloc(sizeof(
-	                                   nyx_display_device_t), 1);
+	nyx_display_device_t *device = (nyx_display_device_t *)calloc(1,
+	                                   sizeof(nyx_display_device_t));
 
 	if (NULL == device)
 	{
@@ -104,8 +104,15 @@ out:
 		close(fd);
 	}
 
+	/* nyx-lib does not close a device whose open failed. */
+	if (error != NYX_ERROR_NONE)
+	{
+		free(device);
+		return error;
+	}
+
 	*d = (nyx_device_t *)device;
-	return error;
+	return NYX_ERROR_NONE;
 }
 
 nyx_error_t nyx_module_close(nyx_device_handle_t d)

@@ -96,6 +96,10 @@ static nyx_error_t read_info(const char *command, char **target,
 
 		if (-1 == read_count)
 		{
+			// getdelim() allocates even when there is nothing to read, and
+			// a buffer left here would pass for an answer the next time
+			free(*target);
+			*target = NULL;
 			retVal = NYX_ERROR_DEVICE_UNAVAILABLE;
 		}
 		else

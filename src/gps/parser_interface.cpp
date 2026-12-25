@@ -22,6 +22,7 @@
 #include <cstring>
 #include "parser_interface.h"
 
+#include <atomic>
 #include <future>
 
 #include "parser_nmea.h"
@@ -32,7 +33,8 @@
 extern "C" {
 #endif
 
-static bool parsing_engine_on = false;
+// Set by the thread that starts and stops, read by the one that parses.
+static std::atomic<bool> parsing_engine_on(false);
 static ParserNmea* parserNmeaObj = nullptr;
 static ParserThreadPool* parserThreadPoolObj = nullptr;
 
@@ -132,6 +134,11 @@ static int  loc_stop() {
 }
 
 static void loc_cleanup() {
+    // Starting and stopping run on the pool's one thread: wait until what was
+    // asked for before this is done, so that no callback comes after it.
+    if (parserThreadPoolObj)
+        parserThreadPoolObj->enqueue([] {}).wait();
+
     SetGpsStatus(NYX_GPS_STATUS_ENGINE_OFF);
     parsing_engine_on = false;
     gps_loc_cb = nullptr;

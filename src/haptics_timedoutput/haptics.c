@@ -300,6 +300,7 @@ nyx_error_t nyx_module_open(nyx_instance_t instance, nyx_device_t** device)
 	}
 	if (!vibrator_path && haptics_device->fd_ioctl<=0) {
 		nyx_error(MSGID_NYX_MOD_HAPTICS_NODEVICE_ERR, 0, "Could not find a vibrator device");
+		g_free(haptics_device);
 		return NYX_ERROR_DEVICE_UNAVAILABLE;
 	}
 
