@@ -46,3 +46,17 @@ $cxx $flags -DGPS_CONFIG_FILE_PATH="\"$build/gpsConfig.conf\"" \
     "$nmea"/NMEAParser.cpp "$nmea"/NMEAParserPacket.cpp "$nmea"/NMEASentence*.cpp \
     $(pkg-config --libs glib-2.0) -lpthread -o "$build/test_gps_device"
 ${RUNNER:-} "$build/test_gps_device" "$@"
+
+# The module as a whole; gps.c is C.
+inc="-I$top/src/charger/tests/stubs -I$build/nyxgen -I$nyxinc -I$top/include/internal"
+${CC:-cc} -std=gnu99 -g -Wall -Wextra -Wno-unused-parameter ${EXTRA_CXXFLAGS:-} $inc \
+    $(pkg-config --cflags glib-2.0) -c "$gps/gps.c" -o "$build/gps.o"
+$cxx $flags -DGPS_CONFIG_FILE_PATH="\"$build/gpsModule.conf\"" $inc \
+    -I"$build/nmeainc" -I"$build/nmeainc/nmeaparser" \
+    $(pkg-config --cflags glib-2.0) \
+    "$here/test_gps_module.cpp" "$build/gps.o" "$gps/parser_interface.cpp" \
+    "$gps/gps_device.cpp" "$gps/modem_control.cpp" \
+    "$gps/parser_nmea.cpp" "$gps/parser_hw.cpp" "$gps/parser_mock.cpp" \
+    "$nmea"/NMEAParser.cpp "$nmea"/NMEAParserPacket.cpp "$nmea"/NMEASentence*.cpp \
+    $(pkg-config --libs glib-2.0) -lpthread -o "$build/test_gps_module"
+${RUNNER:-} "$build/test_gps_module" "$@"

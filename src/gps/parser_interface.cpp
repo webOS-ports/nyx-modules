@@ -132,6 +132,11 @@ static int  loc_stop() {
 }
 
 static void loc_cleanup() {
+    // Starting and stopping run on the pool's one thread: wait until what was
+    // asked for before this is done, so that no callback comes after it.
+    if (parserThreadPoolObj)
+        parserThreadPoolObj->enqueue([] {}).wait();
+
     SetGpsStatus(NYX_GPS_STATUS_ENGINE_OFF);
     parsing_engine_on = false;
     gps_loc_cb = nullptr;

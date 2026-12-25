@@ -19,5 +19,5 @@ webos_add_test(test_modem_control
 		SOURCES test_modem_control.cpp ../modem_control.cpp
 		LIBRARIES ${GLIB2_LDFLAGS} -lpthread)
 
-# test_gps_device needs the NMEAParser sources and runs on a host: see
-# run-host-tests.sh.
+# test_gps_device and test_gps_module need the NMEAParser sources and run on a
+# host: see run-host-tests.sh.
